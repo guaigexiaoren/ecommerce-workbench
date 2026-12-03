@@ -14,7 +14,9 @@ TASK_TYPES = (TOP, BOTTOM, SET)
 FACE_DIR = "人脸图"
 MODEL_DIR = "模特图"
 CLOTHING_DIR = "衣服图"
-WHOLE_DIR = "整体"
+WHOLE_DIR = "白底图"
+LEGACY_WHOLE_DIR = "整体"  # 旧素材兼容：新素材统一用 白底图/
+WHOLE_EFFECT_DIR = "上身效果"
 DETAIL_DIR = "细节"
 AI_DIR = "AI成品"
 PAUSE_FILE = "_暂缓.txt"
@@ -32,7 +34,7 @@ DETAIL_PRIORITY = {name: i for i, name in enumerate(DETAIL_ROLES)}
 class RoleImage:
     task_type: str
     part: str          # 上装/下装/无
-    group: str         # 整体/细节
+    group: str         # 整体(白底图)/上身效果/细节
     role: str          # 正面/背面/领口...
     path: str
     sha256: str = ""
@@ -51,14 +53,16 @@ def _whole_role(path: Path, index: int) -> str:
 
 
 def _scan_part(base: Path, task_type: str, part: str) -> tuple[list[RoleImage], list[str]]:
-    """读 整体/ 和 细节/<角色>/；返回角色图片和未知目录名。"""
+    """读 白底图/ 和 细节/<角色>/；返回角色图片和未知目录名。"""
     roles: list[RoleImage] = []
     unknown: list[str] = []
     if not base.is_dir():
         return roles, unknown
 
-    whole_dir = base / WHOLE_DIR
-    for idx, path in enumerate(list_images(whole_dir), start=1):
+    whole_images = list_images(base / WHOLE_DIR)
+    if not whole_images and (base / LEGACY_WHOLE_DIR).is_dir():
+        whole_images = list_images(base / LEGACY_WHOLE_DIR)
+    for idx, path in enumerate(whole_images, start=1):
         roles.append(RoleImage(task_type, part, "整体", _whole_role(path, idx), str(path)))
 
     detail_root = base / DETAIL_DIR
@@ -103,6 +107,20 @@ def balance_details(details: list[dict], limit: int, parts: list[str]) -> list[d
     return picked
 
 
+def _worn_roles(base: Path, task_type: str, part: str,
+                fallback_bases: tuple[Path, ...] = ()) -> list[RoleImage]:
+    """读 上身效果/。套装的上装+下装共用一张时，从 衣服图/上身效果/ 只读一次。"""
+    for directory in (base / WHOLE_EFFECT_DIR,
+                      *(item / WHOLE_EFFECT_DIR for item in fallback_bases)):
+        images = list_images(directory)
+        if images:
+            return [
+                RoleImage(task_type, part, WHOLE_EFFECT_DIR, WHOLE_EFFECT_DIR, str(path))
+                for path in images
+            ]
+    return []
+
+
 def scan_roles(sku_dir: Path, task_type: str) -> tuple[list[RoleImage], list[str]]:
     """扫描一个货号文件夹的 衣服图/。"""
     base = sku_dir / CLOTHING_DIR
@@ -118,15 +136,20 @@ def scan_roles(sku_dir: Path, task_type: str) -> tuple[list[RoleImage], list[str
                     got, bad = _scan_part(part_dir, task_type, part)
                     roles.extend(got)
                     unknown.extend(f"{part}/{name}" for name in bad)
+            # 套装的上身效果是一张整套图，放 衣服图/上身效果/；
+            # 兼容旧结构里分别放在 上装/下身 下的写法
+            roles.extend(_worn_roles(base, task_type, SET, (base / TOP, base / BOTTOM)))
         else:
             # 兼容：套装没有分上装/下装时，整体当一套处理，提示词让分析模型判断
             got, bad = _scan_part(base, task_type, "无")
             roles.extend(got)
+            roles.extend(_worn_roles(base, task_type, "无"))
             unknown.extend(bad)
             unknown.append("套装未分上装/下装")
     else:
         got, bad = _scan_part(base, task_type, task_type)
         roles.extend(got)
+        roles.extend(_worn_roles(base, task_type, task_type))
         unknown.extend(bad)
         # 上装/下装文件夹里出现 上装/下装 子目录，说明放错层
         for wrong in (TOP, BOTTOM):
@@ -159,11 +182,16 @@ def check_counts(cfg, roles: list[RoleImage], model_count: int, face_count: int)
     return errors
 
 
+def overall_rank(role: str) -> int:
+    """白底图顺序：正面 → 背面 → 其他补充图。"""
+    return {"正面": 0, "背面": 1}.get(role, 2)
+
+
 def sort_roles(roles: list[RoleImage]) -> list[RoleImage]:
-    """整体优先、正面/背面、细节按角色优先级、同角色自然序。"""
+    """白底图优先、正面/背面、上身效果、细节按角色优先级、同角色自然序。"""
     def key(r: RoleImage):
-        group = 0 if r.group == "整体" else 1
-        whole = 0 if r.role in ("正面", "背面") else 1
+        group = {"整体": 0, WHOLE_EFFECT_DIR: 1}.get(r.group, 2)
+        whole = overall_rank(r.role)
         detail = DETAIL_PRIORITY.get(r.role, 99)
         return (group, whole, detail, natural_key(Path(r.path).name))
 

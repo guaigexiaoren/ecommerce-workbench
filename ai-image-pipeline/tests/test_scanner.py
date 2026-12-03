@@ -5,9 +5,11 @@ from pathlib import Path
 
 from helpers import build_demo_tree, build_role_tree, build_set_tree, make_cfg, write_png
 
+import shutil
+
 from app import db
 from app.roles import BOTTOM, SET, TOP
-from app.scanner import scan_once
+from app.scanner import preflight_once, scan_once
 
 
 class ScannerTest(unittest.TestCase):
@@ -30,6 +32,33 @@ class ScannerTest(unittest.TestCase):
                 self.assertEqual(second["created"], 0)
                 count = conn.execute("SELECT COUNT(*) AS n FROM tasks").fetchone()["n"]
                 self.assertEqual(count, 2)
+            finally:
+                conn.close()
+
+    def test_scan_filters_project_and_sku(self):
+        with tempfile.TemporaryDirectory() as td:
+            cfg, conn, root = self._setup(td)
+            try:
+                shutil.copytree(root / "项目A", root / "项目B")
+                shutil.copytree(
+                    root / "项目A" / TOP / "货号1",
+                    root / "项目A" / TOP / "货号2",
+                )
+                summary = scan_once(cfg, conn, projects=["项目A"], skus=["货号2"])
+                self.assertEqual(summary["created"], 2)
+                rows = conn.execute("SELECT project, sku FROM tasks").fetchall()
+                self.assertEqual({(r["project"], r["sku"]) for r in rows}, {("项目A", "货号2")})
+            finally:
+                conn.close()
+
+    def test_preflight_reports_ready_and_estimate(self):
+        with tempfile.TemporaryDirectory() as td:
+            cfg, conn, root = self._setup(td)
+            try:
+                rows = preflight_once(cfg)
+                self.assertEqual(len(rows), 1)
+                self.assertTrue(rows[0]["ready"])
+                self.assertEqual(rows[0]["estimated_image_calls"], 2)
             finally:
                 conn.close()
 

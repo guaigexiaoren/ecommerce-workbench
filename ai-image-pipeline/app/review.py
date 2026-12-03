@@ -97,9 +97,10 @@ class ReviewHandler(BaseHTTPRequestHandler):
 
     def _path_allowed(self, path: str | Path) -> bool:
         resolved = Path(path).resolve()
-        for root in (Path(self.cfg.root).resolve(), Path(self.cfg.run_dir).resolve()):
+        roots = [Path(self.cfg.root), Path(self.cfg.run_dir), *self.cfg.allowed_roots]
+        for root in roots:
             try:
-                resolved.relative_to(root)
+                resolved.relative_to(root.resolve())
                 return True
             except ValueError:
                 continue

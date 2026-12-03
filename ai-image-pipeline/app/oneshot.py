@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from .roles import BOTTOM, SET, TOP, balance_details
+from .roles import BOTTOM, SET, TOP, WHOLE_EFFECT_DIR, balance_details, overall_rank
 
 
 def _json(value, default):
@@ -39,10 +39,12 @@ def front_face(faces: list[str]) -> str:
 def role_label(item: dict) -> str:
     part = item.get("part") or ""
     role = item.get("role") or ""
+    if item.get("group") == WHOLE_EFFECT_DIR:
+        return f"{part}上身效果参考图" if part else "上身效果参考图"
     if item.get("group") == "整体":
         if role in ("正面", "背面") and part:
-            return f"{part}{role}整体图"
-        return f"{part}整体图" if part else "整体图"
+            return f"{part}{role}白底图"
+        return f"{part}白底图" if part else "白底图"
     if part:
         return f"{part}{role}细节图"
     return f"{role}细节图"
@@ -51,7 +53,7 @@ def role_label(item: dict) -> str:
 def build_reference_plan(cfg, task, generation_face: str | None = None,
                          face_view: str | None = None,
                          skip_face: bool = False) -> list[dict]:
-    """参考图顺序：底图 → 目标人脸 → 服装整体 → 细节。
+    """参考图顺序：底图 → 目标人脸 → 服装白底图 → 上身效果 → 细节。
 
     生成只带 1 张与模特头部角度最接近的人脸；4 张以上人脸容易让模型
     把人物转成正面、改姿势。其余人脸留给质检比对。
@@ -71,31 +73,38 @@ def build_reference_plan(cfg, task, generation_face: str | None = None,
         return []
 
     overall: dict[str, list[dict]] = {}
+    worn: list[dict] = []
     details: dict[str, list[dict]] = {}
     for role in roles:
         part = role.get("part") or task["task_type"] or ""
-        if role.get("group") == "整体":
+        group = role.get("group")
+        if group == "整体":
             overall.setdefault(part, []).append(role)
-        else:
+        elif group == WHOLE_EFFECT_DIR:
+            worn.append(role)
+        elif group == "细节":
             details.setdefault(part, []).append(role)
 
     parts = [TOP, BOTTOM]
-    if not any(overall.get(p) or details.get(p) for p in parts):
+    if not any(overall.get(p) or details.get(p) for p in parts) and not worn:
         parts = [""]
 
     ordered: list[dict] = []
-    extra_overall: list[dict] = []
+    top_extra: list[dict] = []
     for part in parts:
         items = overall.get(part, [])
-        items = sorted(items, key=lambda x: (0 if x.get("role") == "正面" else 1, x.get("path", "")))
+        items = sorted(items, key=lambda x: (overall_rank(x.get("role")), x.get("path", "")))
         ordered.extend(items[:2])
         if len(items) > 2:
-            extra_overall.extend(items[2:4])
+            top_extra.extend(items[2:4])
     if len(ordered) > budget:
-        ordered = sorted(ordered, key=lambda x: (0 if x.get("role") == "正面" else 1, x.get("part") != TOP))
+        ordered = sorted(ordered, key=lambda x: (overall_rank(x.get("role")), x.get("part") != TOP))
         ordered = ordered[:budget]
 
-    # 整体里第 3 张起作为“补充/上身效果”参考，最多带 2 张进生成
+    # 上身效果最多带 2 张进生成：优先用 衣服图/上身效果/，兼容旧的顶层第 3 张起
+    extra_overall = balance_details(worn, 2, parts)
+    if len(extra_overall) < 2:
+        extra_overall.extend(top_extra[: 2 - len(extra_overall)])
     extra_overall = extra_overall[:max(0, min(2, budget - len(ordered)))]
     remaining = budget - len(ordered) - len(extra_overall)
     detail_items: list[dict] = []
@@ -129,9 +138,9 @@ def build_reference_plan(cfg, task, generation_face: str | None = None,
             "path": item["path"], "kind": "overall_extra",
             "part": part, "role": item.get("role", ""),
             "label": (
-                f"{part}整体补充参考图（上身效果：优先参考面料质感、衣长、版型；不参考人物）"
+                f"{part}补充参考图（上身效果：优先参考面料质感、衣长、版型；不参考人物）"
                 if part else
-                "整体补充参考图（上身效果：优先参考面料质感、衣长、版型；不参考人物）"
+                "补充参考图（上身效果：优先参考面料质感、衣长、版型；不参考人物）"
             ),
         })
     for item in detail_items:
@@ -218,7 +227,7 @@ def build_one_shot_prompt(task, plan: list[dict], analysis: dict,
         )
     else:
         texture_line = (
-            "面料质感以整体图和细节图为准：保持自然平整，保留参考图可见的材质纹理与缝线（如绗缝、条纹、格纹），"
+            "面料质感以白底图和细节图为准：保持自然平整，保留参考图可见的材质纹理与缝线（如绗缝、条纹、格纹），"
             "方向和间距一致；禁止夸张褶皱、起球、破损。"
         )
 
@@ -230,9 +239,9 @@ def build_one_shot_prompt(task, plan: list[dict], analysis: dict,
             )
             no_face_keep = "图1 原来的上装不再出现；下装、鞋、包、配饰、手持物品保持不变。"
             no_face_label = "上装"
-            no_top_kw = top_kw or "以上装整体图为准"
+            no_top_kw = top_kw or "以上装白底图为准"
             no_bottom_kw = "保持图1原样，不替换"
-            no_top_len = top_len or "以上装整体图比例为准，不自行改短/加长"
+            no_top_len = top_len or "以上装白底图比例为准，不自行改短/加长"
             no_bottom_len = "保持图1原样"
         elif task_type == BOTTOM:
             no_face_task = (
@@ -242,9 +251,9 @@ def build_one_shot_prompt(task, plan: list[dict], analysis: dict,
             no_face_keep = "图1 原来的下装不再出现；上装、鞋、包、配饰、手持物品保持不变。"
             no_face_label = "下装"
             no_top_kw = "保持图1原样，不替换"
-            no_bottom_kw = bottom_kw or "以下装整体图为准"
+            no_bottom_kw = bottom_kw or "以下装白底图为准"
             no_top_len = "保持图1原样"
-            no_bottom_len = bottom_len or "以下装整体图比例为准，不自行改短/加长"
+            no_bottom_len = bottom_len or "以下装白底图比例为准，不自行改短/加长"
         else:
             no_face_task = (
                 "将[图1]中人物的上装和下装一起改为图2 及之后的服装参考图中的对应服装；"
@@ -252,10 +261,10 @@ def build_one_shot_prompt(task, plan: list[dict], analysis: dict,
             )
             no_face_keep = "图1 原来的上装和下装都不再出现；鞋、包、配饰、手持物品保持不变。"
             no_face_label = "上装和下装"
-            no_top_kw = top_kw or "以上装整体图为准"
-            no_bottom_kw = bottom_kw or "以下装整体图为准"
-            no_top_len = top_len or "以上装整体图比例为准，不自行改短/加长"
-            no_bottom_len = bottom_len or "以下装整体图比例为准，不自行改短/加长"
+            no_top_kw = top_kw or "以上装白底图为准"
+            no_bottom_kw = bottom_kw or "以下装白底图为准"
+            no_top_len = top_len or "以上装白底图比例为准，不自行改短/加长"
+            no_bottom_len = bottom_len or "以下装白底图比例为准，不自行改短/加长"
 
         return f"""# 任务
 {no_face_task}
@@ -282,7 +291,7 @@ def build_one_shot_prompt(task, plan: list[dict], analysis: dict,
 {texture_line}
 
 # 参考图使用边界
-- 图2 及之后的参考图中，若某张是真人上身效果图（图中有人穿着这件衣服），只用于核对衣长、裤长、腰线、下摆位置、版型比例和面料质感；不要参考其中人物的脸、发型、肤色、身材、背景和姿势，服装本体以平铺整体图和细节图为准。
+- 图2 及之后的参考图中，若某张是真人上身效果图（图中有人穿着这件衣服），只用于核对衣长、裤长、腰线、下摆位置、版型比例和面料质感；不要参考其中人物的脸、发型、肤色、身材、背景和姿势，服装本体以平铺白底图和细节图为准。
 
 # 要求
 1. 服装穿着合身自然；{no_face_keep}
@@ -307,24 +316,24 @@ def build_one_shot_prompt(task, plan: list[dict], analysis: dict,
 - 不得让图1 人物转身正对镜头、站定或重新摆姿势；人物与景物比例协调自然。
 
 # 服装关键词（必须逐项还原）
-上装：{top_kw or "以上装整体图为准"}
-下装：{bottom_kw or "以下装整体图为准"}
+上装：{top_kw or "以上装白底图为准"}
+下装：{bottom_kw or "以下装白底图为准"}
 
 # 长度/版型（必须遵守）
-上装：{top_len or "以上装整体图比例为准，不自行改短/加长"}
-下装：{bottom_len or "以下装整体图比例为准，不自行改短/加长"}
+上装：{top_len or "以上装白底图比例为准，不自行改短/加长"}
+下装：{bottom_len or "以下装白底图比例为准，不自行改短/加长"}
 
 # 面料质感（必须遵守）
 {texture_line}
 
 # 参考图使用边界
-- 图3 及之后的参考图中，若某张是真人上身效果图（图中有人穿着这件衣服），只用于核对衣长、裤长、腰线、下摆位置、版型比例和面料质感；不要参考其中人物的脸、发型、肤色、身材、背景和姿势，服装本体以平铺整体图和细节图为准。
+- 图3 及之后的参考图中，若某张是真人上身效果图（图中有人穿着这件衣服），只用于核对衣长、裤长、腰线、下摆位置、版型比例和面料质感；不要参考其中人物的脸、发型、肤色、身材、背景和姿势，服装本体以平铺白底图和细节图为准。
 
 # 要求
 1. 服装穿着合身自然；{keep_line}
 2. 保持服装的面料质感、颜色、文字、图案、纹理、设计细节、人物、背景不变；绗缝/格纹/拼接线的方向和位置必须与参考图一致，禁止新增竖向绗缝或方格纹；不要出现水印。
 3. 姿势、场景、光线、角度、构图、裁切参考图1。
-4. 上装与下装同时替换时，层次必须正确：上装下摆覆盖/塞入下装、腰线位置以整体图为准；不得把两件衣服合并、错位、串色、串款。
+4. 上装与下装同时替换时，层次必须正确：上装下摆覆盖/塞入下装、腰线位置以白底图为准；不得把两件衣服合并、错位、串色、串款。
 5. 表情力度可参考图1，但脸必须是图2 的人；不美颜、不改年龄性别、不改姿势和背景。
 6. 超写实手持拍摄，85mm f/1.8，皮肤毛孔/小痣/肤色变化，眼睛多层捕光，单根头发，唇纹，胶片颗粒，面部高清晰对焦。
 7. 禁止文字、水印、边框、拼图；禁止多手多腿、重复衣物、悬浮布料；禁止新增包、帽子、首饰、腰带。

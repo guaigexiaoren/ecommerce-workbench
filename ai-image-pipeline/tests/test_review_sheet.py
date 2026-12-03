@@ -149,7 +149,7 @@ class ReviewSheetTest(unittest.TestCase):
             self.assertIn("本次选用", note)
             clothes = select_clothing(task)
             self.assertEqual(len(clothes), 2)
-            self.assertEqual([part for _, part in clothes], ["上装正面整体图", "下装正面整体图"])
+            self.assertEqual([part for _, part in clothes], ["上装正面白底图", "下装正面白底图"])
 
     def test_no_face_selection(self):
         with tempfile.TemporaryDirectory() as td:

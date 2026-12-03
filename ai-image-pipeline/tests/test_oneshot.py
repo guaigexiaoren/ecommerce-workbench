@@ -77,7 +77,24 @@ class OneShotTest(unittest.TestCase):
             self.assertIn("至臀下", prompt)
             self.assertIn("图1 = 底图", prompt)
             self.assertIn("图2 = 目标人脸", prompt)
-            self.assertIn("图3 = 上装正面整体图", prompt)
+            self.assertIn("图3 = 上装正面白底图", prompt)
+
+    def test_whole_effect_goes_to_extra_refs(self):
+        with tempfile.TemporaryDirectory() as td:
+            cfg = make_cfg(Path(td))
+            task = make_task()
+            roles = json.loads(task["clothing_roles"])
+            roles.append({
+                "task_type": TOP, "part": TOP, "group": "上身效果", "role": "上身效果",
+                "path": "/x/top-worn.png", "sha256": "w1",
+            })
+            task["clothing_roles"] = json.dumps(roles, ensure_ascii=False)
+            plan = build_reference_plan(cfg, task)
+            overall = [x for x in plan if x["kind"] == "overall"]
+            extras = [x for x in plan if x["kind"] == "overall_extra"]
+            self.assertEqual([x["path"] for x in overall], ["/x/top-front.png", "/x/top-back.png"])
+            self.assertEqual([x["path"] for x in extras], ["/x/top-worn.png"])
+            self.assertIn("上身效果", extras[0]["label"])
 
     def test_plan_and_prompt_skip_face(self):
         with tempfile.TemporaryDirectory() as td:
@@ -87,10 +104,10 @@ class OneShotTest(unittest.TestCase):
             self.assertTrue(plan)
             self.assertEqual([x for x in plan if x["kind"] == "face"], [])
             self.assertEqual(plan[1]["kind"], "overall")
-            self.assertEqual(plan[1]["label"], "上装正面整体图")
+            self.assertEqual(plan[1]["label"], "上装正面白底图")
             prompt = build_one_shot_prompt(task, plan, {"garment_keywords": {}, "length_hint": {}}, skip_face=True)
             self.assertIn("本次不需要换脸", prompt)
-            self.assertIn("图2 = 上装正面整体图", prompt)
+            self.assertIn("图2 = 上装正面白底图", prompt)
             self.assertNotIn("目标人脸", prompt)
 
     def test_set_details_include_both_parts(self):

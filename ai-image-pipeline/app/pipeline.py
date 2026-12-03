@@ -102,9 +102,14 @@ def publish(
 
 
 class Pipeline:
-    def __init__(self, cfg: Config, stop_event: threading.Event | None = None):
+    def __init__(self, cfg: Config, stop_event: threading.Event | None = None,
+                 projects: list[str] | None = None, skus: list[str] | None = None,
+                 task_ids: list[int] | None = None):
         self.cfg = cfg
         self.stop = stop_event or threading.Event()
+        self.projects = list(projects or [])
+        self.skus = list(skus or [])
+        self.task_ids = [int(x) for x in (task_ids or [])]
 
     @staticmethod
     def _reload(conn, task_id: int):
@@ -123,26 +128,72 @@ class Pipeline:
             log.warning("状态迁移冲突 task=%s %s -> %s", task["id"], task["status"], to_status)
         return ok
 
+    def _block_unfinished_call(self, conn, task, call_id: int) -> None:
+        """发现未完成的 sent 调用：标记 unknown，任务不再自动重发。"""
+        error = "发现未完成的付费请求，已停止自动重发"
+        conn.execute(
+            "UPDATE api_calls SET state='unknown', finished_at=?, error=? "
+            "WHERE task_id=? AND state='sent' AND finished_at IS NULL",
+            (now_iso(), error, task["id"]),
+        )
+        db.add_alert(
+            conn, "unknown_billing",
+            project=task["project"], sku=task["sku"], task_id=task["id"],
+            detail=error,
+        )
+        moved = False
+        if task["status"] in CLAIMABLE:
+            moved = self._trans(conn, task, UNKNOWN_BILLING, last_error=error, next_run_at=None)
+        if not moved:
+            # 状态已被其他 worker 改动时，先让任务离开可领取队列，避免忙循环。
+            conn.execute(
+                "UPDATE tasks SET next_run_at=?, last_error=? WHERE id=?",
+                (self._lease_until(), error, task["id"]),
+            )
+        conn.commit()
+
     def claim(self, conn):
         now = now_iso()
         placeholders = ",".join("?" for _ in CLAIMABLE)
-        row = conn.execute(
-            f"SELECT * FROM tasks WHERE status IN ({placeholders}) "
-            "AND (next_run_at IS NULL OR next_run_at <= ?) ORDER BY id LIMIT 1",
-            (*CLAIMABLE, now),
-        ).fetchone()
-        if not row:
-            return None
-        lease = self._lease_until()
-        cur = conn.execute(
-            "UPDATE tasks SET next_run_at=?, updated_at=? "
-            "WHERE id=? AND (next_run_at IS NULL OR next_run_at <= ?)",
-            (lease, now_iso(), row["id"], now),
-        )
-        conn.commit()
-        if cur.rowcount != 1:
-            return None
-        return self._reload(conn, row["id"])
+        while True:
+            conditions = [
+                f"status IN ({placeholders})",
+                "(next_run_at IS NULL OR next_run_at <= ?)",
+            ]
+            params: list = [*CLAIMABLE, now]
+            if self.task_ids:
+                conditions.append(f"id IN ({','.join('?' for _ in self.task_ids)})")
+                params.extend(self.task_ids)
+            if self.projects:
+                conditions.append(f"project IN ({','.join('?' for _ in self.projects)})")
+                params.extend(self.projects)
+            if self.skus:
+                conditions.append(f"sku IN ({','.join('?' for _ in self.skus)})")
+                params.extend(self.skus)
+            row = conn.execute(
+                "SELECT * FROM tasks WHERE " + " AND ".join(conditions) + " ORDER BY id LIMIT 1",
+                params,
+            ).fetchone()
+            if not row:
+                return None
+            unfinished = conn.execute(
+                "SELECT id FROM api_calls WHERE task_id=? AND state='sent' AND finished_at IS NULL "
+                "ORDER BY id LIMIT 1",
+                (row["id"],),
+            ).fetchone()
+            if unfinished:
+                self._block_unfinished_call(conn, row, unfinished["id"])
+                continue
+            lease = self._lease_until()
+            cur = conn.execute(
+                "UPDATE tasks SET next_run_at=?, updated_at=? "
+                "WHERE id=? AND (next_run_at IS NULL OR next_run_at <= ?)",
+                (lease, now_iso(), row["id"], now),
+            )
+            conn.commit()
+            if cur.rowcount != 1:
+                return None
+            return self._reload(conn, row["id"])
 
     def _deliver(self, conn, task) -> None:
         try:
@@ -198,7 +249,12 @@ class Pipeline:
 
         if status == REDO_QUEUED:
             resume = task["resume_stage"] or "generate"
-            to = PROMPT_RUNNING if (resume == "prompt" or not task["prompt_json"]) else GENERATE_RUNNING
+            if resume == "prompt" or not task["prompt_json"]:
+                to = PROMPT_RUNNING
+            elif resume == "qc" and task["final_path"]:
+                to = QC_RUNNING
+            else:
+                to = GENERATE_RUNNING
             if not self._trans(conn, task, to):
                 return
             task = self._reload(conn, task["id"])
@@ -338,12 +394,14 @@ class Pipeline:
             conn.close()
 
 
-def scanner_loop(cfg: Config, stop: threading.Event) -> None:
+def scanner_loop(cfg: Config, stop: threading.Event,
+                 projects: list[str] | None = None,
+                 skus: list[str] | None = None) -> None:
     conn = db.connect(cfg)
     try:
         while not stop.is_set():
             try:
-                scan_once(cfg, conn)
+                scan_once(cfg, conn, projects=projects, skus=skus)
             except Exception:  # noqa: BLE001
                 log.exception("扫描失败")
                 conn.rollback()
@@ -412,3 +470,4 @@ def recover_inflight(conn, cfg: Config) -> None:
                 save_generated_image(cfg, conn, task, path)
             except Exception:  # noqa: BLE001
                 log.exception("恢复生成图落盘失败 task=%s", row["task_id"])
+    conn.commit()

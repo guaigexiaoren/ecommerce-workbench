@@ -91,7 +91,7 @@ def select_face(task, prompts: dict) -> tuple[Path | None, str]:
 
 
 def select_clothing(task) -> list[tuple[Path, str]]:
-    """返回衣服正面整体图；套装返回上装+下装两张。"""
+    """返回衣服正面白底图；套装返回上装+下装两张。"""
     roles = _json(task["clothing_roles"], [])
     task_type = task["task_type"] or ""
     parts = [TOP, BOTTOM] if task_type == SET else [task_type]

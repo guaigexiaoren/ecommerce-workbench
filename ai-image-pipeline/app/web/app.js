@@ -268,9 +268,11 @@ async function loadDetail(id) {
     const t = await api(`/api/tasks/${id}`);
     const clothing = (t.clothing_paths || []).map((_, i) => {
       const r = (t.clothing_roles || [])[i] || {};
-      const label = r.role
-        ? `${r.part || ""}${r.role}${r.group === "整体" ? "整体" : "细节"}`
-        : `衣服图 ${i + 1}`;
+      const label = r.group === "上身效果"
+        ? `${r.part || ""}上身效果参考图`
+        : (r.role
+          ? `${r.part || ""}${r.role}${r.group === "整体" ? "白底图" : "细节"}`
+          : `衣服图 ${i + 1}`);
       return figure(`/img/${id}/garment/${i}`, label);
     }).join("");
     const faces = (t.face_paths && t.face_paths.length)

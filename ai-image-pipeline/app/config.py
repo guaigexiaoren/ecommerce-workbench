@@ -53,6 +53,7 @@ class Config:
     min_face_images: int = 4
     ps_max_upload_mb: int = 25
     nas_dir: str = ""
+    allowed_roots: tuple[Path, ...] = ()
 
     def ensure_dirs(self) -> None:
         for d in (self.run_dir, self.artifacts_dir, self.cache_dir, self.logs_dir):
@@ -106,7 +107,7 @@ def load_config(path: str | os.PathLike | None = None) -> Config:
         prompt_mode=str(raw.get("prompt_mode", "ai")),
         qc_mode=str(raw.get("qc_mode", "ai")),
         max_rounds=int(raw.get("max_rounds", 2)),
-        concurrency=max(1, int(raw.get("concurrency", 2))),
+        concurrency=max(1, int(raw.get("concurrency", 4))),
         scan_interval_seconds=max(5, int(raw.get("scan_interval_seconds", 60))),
         settle_seconds=max(0, int(raw.get("settle_seconds", 10))),
         request_timeout_seconds=max(30, int(raw.get("request_timeout_seconds", 600))),
@@ -131,6 +132,9 @@ def load_config(path: str | os.PathLike | None = None) -> Config:
         min_face_images=max(0, int(raw.get("min_face_images", 4))),
         ps_max_upload_mb=max(1, int(raw.get("ps_max_upload_mb", 25))),
         nas_dir=str(raw.get("nas_dir", "")).strip(),
+        allowed_roots=tuple(
+            Path(str(x)).expanduser() for x in raw.get("allowed_roots", []) if str(x).strip()
+        ),
     )
     cfg.ensure_dirs()
     return cfg
