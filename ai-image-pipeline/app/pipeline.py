@@ -9,6 +9,7 @@ from pathlib import Path
 
 from . import api88, db
 from .config import Config
+from .deliver import deliver_task, save_generated_image
 from .faces import select_generation_face
 from .generate import run_generate
 from .models import (
@@ -46,12 +47,14 @@ def publish(
     final = Path(task["final_path"]) if task["final_path"] else None
     if not final or not final.exists():
         return None
-    if task["published_path"] and Path(task["published_path"]).exists():
-        return Path(task["published_path"])
+    if task["published_path"]:
+        existing = Path(task["published_path"])
+        if existing.exists() and existing.parent.name == "成功对比图":
+            return existing
 
     model_parent = Path(task["model_path"]).parent
     sku_dir = model_parent.parent if model_parent.name == "模特图" else model_parent
-    out_dir = sku_dir / "AI成品"
+    out_dir = sku_dir / "AI成品" / "成功对比图"
     out_dir.mkdir(parents=True, exist_ok=True)
     stem = Path(task["model_path"]).stem
     ext = final.suffix
@@ -141,6 +144,32 @@ class Pipeline:
             return None
         return self._reload(conn, row["id"])
 
+    def _deliver(self, conn, task) -> None:
+        try:
+            deliver_task(self.cfg, conn, task)
+        except Exception as exc:  # noqa: BLE001
+            log.exception("写对比产物失败 task=%s", task["id"])
+            try:
+                db.add_alert(
+                    conn, "deliver_failed", project=task["project"], sku=task["sku"],
+                    task_id=task["id"], detail=str(exc)[:500],
+                )
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _save_generated(self, conn, task, path) -> None:
+        try:
+            save_generated_image(self.cfg, conn, task, path)
+        except Exception as exc:  # noqa: BLE001
+            log.exception("生成图落盘失败 task=%s", task["id"])
+            try:
+                db.add_alert(
+                    conn, "deliver_failed", project=task["project"], sku=task["sku"],
+                    task_id=task["id"], detail=str(exc)[:500],
+                )
+            except Exception:  # noqa: BLE001
+                pass
+
     def _api_failure(self, conn, task, result: api88.ApiResult, stage_status: str) -> None:
         if result.state == "unknown":
             db.add_alert(
@@ -186,30 +215,21 @@ class Pipeline:
             if face["result"] is not None and face["result"].state == "unknown":
                 self._api_failure(conn, task, face["result"], PROMPT_RUNNING)
                 return
-            if not face["visible"]:
-                self._trans(
-                    conn, task, NEEDS_REVIEW,
-                    prompt_json=json.dumps({
-                        "face_visible": False,
-                        "face_view": face.get("view", ""),
-                        "face_select_reason": face.get("reason", ""),
-                    }, ensure_ascii=False),
-                    last_error=f"模特图人脸不可用：{face.get('reason') or '不可见'}",
-                    next_run_at=None,
-                )
-                return
-
+            skip_face = not face.get("swappable", face["visible"])
             prompts, analysis = generate_prompts(
                 conn, self.cfg, task,
-                generation_face=face["path"], face_view=face.get("view"),
+                generation_face=None if skip_face else face["path"],
+                face_view=None if skip_face else face.get("view"),
+                skip_face=skip_face,
             )
             if analysis is not None and analysis.state == "unknown":
                 self._api_failure(conn, task, analysis, PROMPT_RUNNING)
                 return
             prompts.update({
-                "face_view": face.get("view", ""),
-                "generation_face": face["path"],
-                "face_visible": True,
+                "face_view": "" if skip_face else face.get("view", ""),
+                "generation_face": "" if skip_face else face["path"],
+                "face_visible": not skip_face,
+                "skip_face": skip_face,
                 "face_select_reason": face.get("reason", ""),
                 "face_select_confidence": face.get("confidence", ""),
                 "face_select_warning": face.get("warning", ""),
@@ -233,6 +253,7 @@ class Pipeline:
             if not ok:
                 self._api_failure(conn, task, result, GENERATE_RUNNING)
                 return
+            self._save_generated(conn, task, path)
             if not self._trans(
                 conn, task, QC_RUNNING, final_path=str(path), next_run_at=self._lease_until()
             ):
@@ -269,6 +290,7 @@ class Pipeline:
                         qc_json=qc_json, qc_overall="pass",
                         last_error=None, next_run_at=None,
                     )
+                self._deliver(conn, self._reload(conn, task["id"]))
                 return
 
             if overall == "fail" and task["attempt"] + 1 < self.cfg.max_rounds:
@@ -287,6 +309,7 @@ class Pipeline:
                 conn, task, NEEDS_REVIEW,
                 qc_json=qc_json, qc_overall=overall, next_run_at=None,
             )
+            self._deliver(conn, self._reload(conn, task["id"]))
 
     def fail_task(self, conn, task, error: str) -> None:
         if task["status"] in CLAIMABLE and task["status"] != REDO_QUEUED:
@@ -383,3 +406,9 @@ def recover_inflight(conn, cfg: Config) -> None:
             )
         except ValueError:
             pass
+        task = conn.execute("SELECT * FROM tasks WHERE id=?", (row["task_id"],)).fetchone()
+        if task:
+            try:
+                save_generated_image(cfg, conn, task, path)
+            except Exception:  # noqa: BLE001
+                log.exception("恢复生成图落盘失败 task=%s", row["task_id"])

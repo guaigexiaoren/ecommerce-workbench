@@ -12,12 +12,13 @@ from .prompts import build_chat_body, read_prompt_file
 log = logging.getLogger(__name__)
 
 FACE_SELECT_TAG = "[TASK:FACE_SELECT]"
-MAX_SELECT_FACES = 7
+MAX_SELECT_FACES = 12
 
 
 def _fallback(faces: list[str], reason: str, result: api88.ApiResult | None = None) -> dict:
     return {
         "visible": True,
+        "swappable": True,
         "path": front_face(faces),
         "view": "正面",
         "confidence": "low",
@@ -33,7 +34,7 @@ def select_generation_face(conn, cfg: Config, task) -> dict:
     model_path = task["model_path"]
     if not faces or not Path(model_path).exists():
         return {
-            "visible": False, "path": "", "view": "",
+            "visible": False, "swappable": False, "path": "", "view": "",
             "confidence": "low", "reason": "模特图或人脸图不存在",
             "result": None, "warning": "",
         }
@@ -60,10 +61,14 @@ def select_generation_face(conn, cfg: Config, task) -> dict:
     reason = str(obj.get("reason") or "")
     if not obj["face_visible"]:
         return {
-            "visible": False, "path": front_face(faces), "view": view,
+            "visible": False, "swappable": False, "path": front_face(faces), "view": view,
             "confidence": confidence, "reason": reason or "模特图人脸不可见",
             "result": result, "warning": "",
         }
+
+    swappable = obj.get("face_swappable", True)
+    if not isinstance(swappable, bool):
+        swappable = str(swappable).strip().lower() not in ("false", "0", "no", "")
 
     try:
         idx = int(obj.get("best_face_index"))
@@ -74,6 +79,7 @@ def select_generation_face(conn, cfg: Config, task) -> dict:
         return _fallback(faces, "选脸结果索引无效，使用正面人脸兜底", result)
     return {
         "visible": True,
+        "swappable": swappable,
         "path": faces[idx - 2],
         "view": view,
         "confidence": confidence,

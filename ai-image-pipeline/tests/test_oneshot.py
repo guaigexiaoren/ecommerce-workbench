@@ -30,7 +30,7 @@ def make_task(task_type=TOP, faces=4, details=5):
         "model_path": "/x/model.png",
         "clothing_roles": json.dumps(roles, ensure_ascii=False),
         "face_paths": json.dumps(face_paths),
-        "face_path": face_paths[0],
+        "face_path": face_paths[0] if face_paths else "",
     }
 
 
@@ -78,6 +78,35 @@ class OneShotTest(unittest.TestCase):
             self.assertIn("图1 = 底图", prompt)
             self.assertIn("图2 = 目标人脸", prompt)
             self.assertIn("图3 = 上装正面整体图", prompt)
+
+    def test_plan_and_prompt_skip_face(self):
+        with tempfile.TemporaryDirectory() as td:
+            cfg = make_cfg(Path(td))
+            task = make_task(faces=0)
+            plan = build_reference_plan(cfg, task, skip_face=True)
+            self.assertTrue(plan)
+            self.assertEqual([x for x in plan if x["kind"] == "face"], [])
+            self.assertEqual(plan[1]["kind"], "overall")
+            self.assertEqual(plan[1]["label"], "上装正面整体图")
+            prompt = build_one_shot_prompt(task, plan, {"garment_keywords": {}, "length_hint": {}}, skip_face=True)
+            self.assertIn("本次不需要换脸", prompt)
+            self.assertIn("图2 = 上装正面整体图", prompt)
+            self.assertNotIn("目标人脸", prompt)
+
+    def test_set_details_include_both_parts(self):
+        with tempfile.TemporaryDirectory() as td:
+            cfg = make_cfg(Path(td))
+            task = make_task(task_type=SET, details=5)
+            roles = json.loads(task["clothing_roles"])
+            for name in ("腰头", "裤脚", "裆部", "侧缝", "后袋"):
+                roles.append({
+                    "task_type": SET, "part": BOTTOM, "group": "细节", "role": name,
+                    "path": f"/x/bottom-{name}.png", "sha256": f"b{name}",
+                })
+            task["clothing_roles"] = json.dumps(roles, ensure_ascii=False)
+            plan = build_reference_plan(cfg, task)
+            detail_parts = {x["part"] for x in plan if x["kind"] == "detail"}
+            self.assertEqual(detail_parts, {TOP, BOTTOM})
 
     def test_set_prompt_mentions_both_parts(self):
         with tempfile.TemporaryDirectory() as td:

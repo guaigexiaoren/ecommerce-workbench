@@ -42,8 +42,12 @@ def run_generate(conn, cfg: Config, task) -> tuple[bool, api88.ApiResult, Path |
     if len(paths) > cfg.max_one_shot_refs:
         return _fail(f"参考图 {len(paths)} 张，超过上限 {cfg.max_one_shot_refs}")
 
+    skip_face = bool(prompts.get("skip_face"))
     face_items = [x for x in plan if x.get("kind") == "face"]
-    if len(face_items) != 1:
+    if skip_face:
+        if face_items:
+            return _fail("无脸模式不应包含人脸参考")
+    elif len(face_items) != 1:
         return _fail("参考图计划必须且只能有 1 张生成人脸")
     if plan[0].get("kind") != "model":
         return _fail("参考图计划第 1 张必须是模特底图")

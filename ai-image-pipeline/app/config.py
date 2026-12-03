@@ -52,6 +52,7 @@ class Config:
     min_clothing_images: int = 7
     min_face_images: int = 4
     ps_max_upload_mb: int = 25
+    nas_dir: str = ""
 
     def ensure_dirs(self) -> None:
         for d in (self.run_dir, self.artifacts_dir, self.cache_dir, self.logs_dir):
@@ -129,6 +130,7 @@ def load_config(path: str | os.PathLike | None = None) -> Config:
         min_clothing_images=max(0, int(raw.get("min_clothing_images", 7))),
         min_face_images=max(0, int(raw.get("min_face_images", 4))),
         ps_max_upload_mb=max(1, int(raw.get("ps_max_upload_mb", 25))),
+        nas_dir=str(raw.get("nas_dir", "")).strip(),
     )
     cfg.ensure_dirs()
     return cfg

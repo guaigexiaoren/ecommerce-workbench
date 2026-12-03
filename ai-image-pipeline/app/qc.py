@@ -8,7 +8,7 @@ from . import api88
 from .config import Config
 from .oneshot import role_label, task_faces, task_roles
 from .prompts import QC_TAG, build_chat_body, read_prompt_file
-from .roles import DETAIL_PRIORITY, TOP
+from .roles import BOTTOM, TOP, balance_details
 from .util import best_aspect_ratio, image_size
 
 log = logging.getLogger(__name__)
@@ -24,6 +24,7 @@ QC_ITEMS = [
     "lighting",
     FACE_IDENTITY,
 ]
+QC_ITEMS_NO_FACE = [x for x in QC_ITEMS if x != FACE_IDENTITY]
 
 
 def _empty_items(items, verdict: str, reason: str = "") -> dict:
@@ -92,7 +93,7 @@ def apply_hard_checks(qc: dict, image_path: str | None, model_path: str | None =
     return qc
 
 
-def _qc_reference_items(cfg: Config, task) -> list[tuple[str, str, str]]:
+def _qc_reference_items(cfg: Config, task, include_faces: bool = True) -> list[tuple[str, str, str]]:
     """返回 (path, kind, label)；kind=model/overall/detail/face/final。"""
     roles = task_roles(task)
     overall = [r for r in roles if r.get("group") == "整体"]
@@ -100,19 +101,18 @@ def _qc_reference_items(cfg: Config, task) -> list[tuple[str, str, str]]:
     overall.sort(key=lambda r: (0 if r.get("part") == TOP else 1,
                                 0 if r.get("role") == "正面" else 1,
                                 r.get("path", "")))
-    details.sort(key=lambda r: (DETAIL_PRIORITY.get(r.get("role"), 99),
-                                0 if r.get("part") == TOP else 1,
-                                r.get("path", "")))
+    detail_items = balance_details(details, cfg.max_qc_detail_images, [TOP, BOTTOM])
     faces = task_faces(task)[: cfg.max_qc_face_images]
     items: list[tuple[str, str, str]] = [
         (task["model_path"], "model", "模特原图（姿势/构图/背景/光线基准）")
     ]
     for r in overall:
         items.append((r["path"], "overall", role_label(r)))
-    for r in details[: cfg.max_qc_detail_images]:
+    for r in detail_items:
         items.append((r["path"], "detail", role_label(r)))
-    for idx, path in enumerate(faces, start=1):
-        items.append((path, "face", f"人脸图{idx}（身份基准）"))
+    if include_faces:
+        for idx, path in enumerate(faces, start=1):
+            items.append((path, "face", f"人脸图{idx}（身份基准）"))
     items.append((task["final_path"], "final", "成品（被检对象，最后一张）"))
 
     # 14 张上限：超了先丢细节，不丢人脸和成品
@@ -127,19 +127,24 @@ def _qc_reference_items(cfg: Config, task) -> list[tuple[str, str, str]]:
 
 
 def build_qc_text(cfg: Config, task) -> tuple[str, list[str]]:
-    items = _qc_reference_items(cfg, task)
+    prompts = json.loads(task["prompt_json"] or "{}")
+    skip_face = bool(prompts.get("skip_face"))
+    items = _qc_reference_items(cfg, task, include_faces=not skip_face)
     paths = [p for p, _, _ in items]
     numbered = "\n".join(f"图{i} = {label}" for i, (_, _, label) in enumerate(items, start=1))
+    prompt_file = "qc_no_face.md" if skip_face else "qc_one_shot.md"
+    count = len(QC_ITEMS_NO_FACE) if skip_face else len(QC_ITEMS)
     text = (
-        f"{QC_TAG}\n{read_prompt_file(cfg, 'qc_one_shot.md')}\n\n"
+        f"{QC_TAG}\n{read_prompt_file(cfg, prompt_file)}\n\n"
         f"图片顺序：\n{numbered}\n\n"
-        f"请输出 8 项 JSON。只输出 JSON。"
+        f"请输出 {count} 项 JSON。只输出 JSON。"
     )
     return text, paths
 
 
 def _run_qc_call(
-    conn, cfg: Config, task, text: str, paths: list[str], items, stage: str, image_path: str | None
+    conn, cfg: Config, task, text: str, paths: list[str], items, stage: str,
+    image_path: str | None, face_not_applicable: bool = False,
 ) -> tuple[bool, dict | api88.ApiResult]:
     body = build_chat_body(cfg, cfg.llm_model, text, paths)
     last_text = ""
@@ -155,12 +160,25 @@ def _run_qc_call(
         qc = parse_qc_json(result.text, items)
         if qc:
             qc = apply_hard_checks(qc, image_path, task["model_path"])
-            qc["overall"] = aggregate(qc, items)
+            if face_not_applicable:
+                qc["items"][FACE_IDENTITY] = {
+                    "verdict": "pass", "severity": 1,
+                    "reason": "本次不换脸，跳过人脸身份判定", "evidence": "",
+                }
+                qc["overall"] = aggregate(qc, QC_ITEMS)
+            else:
+                qc["overall"] = aggregate(qc, items)
             return True, qc
 
     log.warning("质检 JSON 连续两次解析失败（%s）", stage)
+    fallback_items = _empty_items(items, "uncertain", "质检 JSON 解析失败")
+    if face_not_applicable:
+        fallback_items[FACE_IDENTITY] = {
+            "verdict": "pass", "severity": 1,
+            "reason": "本次不换脸，跳过人脸身份判定", "evidence": "",
+        }
     return True, {
-        "items": _empty_items(items, "uncertain", "质检 JSON 解析失败"),
+        "items": fallback_items,
         "overall": "uncertain",
         "blocking_issues": [],
         "retry_advice": "",
@@ -190,5 +208,12 @@ def run_qc(conn, cfg: Config, task) -> tuple[bool, dict | api88.ApiResult]:
             ],
             "retry_advice": "测试模式：无需修复",
         }
+    prompts = json.loads(task["prompt_json"] or "{}")
+    skip_face = bool(prompts.get("skip_face"))
     text, paths = build_qc_text(cfg, task)
+    if skip_face:
+        return _run_qc_call(
+            conn, cfg, task, text, paths, QC_ITEMS_NO_FACE, "qc_no_face",
+            task["final_path"], face_not_applicable=True,
+        )
     return _run_qc_call(conn, cfg, task, text, paths, QC_ITEMS, "qc", task["final_path"])
