@@ -121,7 +121,7 @@ py -3.11 -m pip install Pillow
   "root": "素材",
   "image_model": "gemini-3-pro-image",
   "image_resolution": "2K",
-  "llm_model": "gemini-3.1-pro-preview",
+  "llm_model": "gemini-3.8-flash",
   "generation_mode": "one_shot",
   "auto_publish": false,
   "nas_dir": "",
