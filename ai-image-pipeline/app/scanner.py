@@ -18,8 +18,12 @@ log = logging.getLogger(__name__)
 
 
 def select_faces(face_dir: Path) -> list[Path]:
-    """项目级人脸：目录下所有图片按自然序。"""
-    return list_images(face_dir)
+    """项目级人脸：真实照片在前，AI 补充角度（AI角度/ 子目录）在后。"""
+    faces = list_images(face_dir)
+    ai_dir = face_dir / "AI角度"
+    if ai_dir.is_dir():
+        faces.extend(list_images(ai_dir))
+    return faces
 
 
 def _alert(conn, kind: str, project: str, sku: str | None, detail: str, summary: dict) -> None:

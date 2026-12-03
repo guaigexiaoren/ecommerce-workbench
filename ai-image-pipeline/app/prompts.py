@@ -8,7 +8,7 @@ from pathlib import Path
 from . import api88
 from .config import Config
 from .oneshot import build_one_shot_prompt, build_reference_plan, role_label, task_roles
-from .roles import DETAIL_PRIORITY, TOP
+from .roles import BOTTOM, TOP, balance_details
 from .util import prepare_image, to_data_uri
 
 log = logging.getLogger(__name__)
@@ -96,21 +96,26 @@ def normalize_analysis(obj) -> dict | None:
 
 def _analysis_roles(cfg: Config, task) -> list[dict]:
     roles = task_roles(task)
+    overall = [r for r in roles if r.get("group") == "整体"]
+    details = [r for r in roles if r.get("group") == "细节"]
 
     def key(r: dict):
-        group = 0 if r.get("group") == "整体" else 1
         part = 0 if r.get("part") == TOP else 1
         role = 0 if r.get("role") == "正面" else (1 if r.get("role") == "背面" else 2)
-        detail = DETAIL_PRIORITY.get(r.get("role"), 99)
-        return (group, part, role, detail, r.get("path", ""))
+        return (part, role, r.get("path", ""))
 
-    return sorted(roles, key=key)[: cfg.max_writer_refs]
+    selected = sorted(overall, key=key)[: cfg.max_writer_refs]
+    remaining = cfg.max_writer_refs - len(selected)
+    if remaining > 0:
+        selected.extend(balance_details(details, remaining, [TOP, BOTTOM]))
+    return selected
 
 
 def generate_prompts(
     conn, cfg: Config, task,
     generation_face: str | None = None,
     face_view: str | None = None,
+    skip_face: bool = False,
 ) -> tuple[dict, api88.ApiResult | None]:
     """分析服装（版型/面料/长度/细节），拼一次生成提示词。"""
     analysis = template_analysis()
@@ -142,16 +147,20 @@ def generate_prompts(
         else:
             log.warning("服装分析模型调用失败(%s)，使用空模板", result.state)
 
-    plan = build_reference_plan(cfg, task, generation_face, face_view)
-    prompt = build_one_shot_prompt(task, plan, analysis, face_view) if plan else ""
+    plan = build_reference_plan(cfg, task, generation_face, face_view, skip_face=skip_face)
+    prompt = build_one_shot_prompt(task, plan, analysis, face_view, skip_face=skip_face) if plan else ""
     payload = {
         "one_shot_prompt": prompt,
         "garment_keywords": analysis.get("garment_keywords", {}),
         "length_hint": analysis.get("length_hint", {}),
         "reference_plan": plan,
-        "generation_face": plan[1]["path"] if len(plan) > 1 else "",
-        "face_view": face_view or "",
-        "face_visible": True,
+        "generation_face": (
+            "" if skip_face else
+            (plan[1]["path"] if len(plan) > 1 and plan[1].get("kind") == "face" else "")
+        ),
+        "face_view": "" if skip_face else (face_view or ""),
+        "face_visible": not skip_face,
+        "skip_face": skip_face,
         "risks": analysis.get("risks", []),
     }
     return payload, result
