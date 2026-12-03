@@ -31,9 +31,65 @@ def _alert(conn, kind: str, project: str, sku: str | None, detail: str, summary:
         summary["alerts"] += 1
 
 
-def scan_once(cfg: Config, conn) -> dict:
+def preflight_once(cfg: Config,
+                   projects: list[str] | None = None,
+                   skus: list[str] | None = None) -> list[dict]:
+    """只检查素材是否齐全、预计付费调用，不建任务、不调用模型。"""
+    root = Path(cfg.root)
+    project_filter = set(projects or [])
+    sku_filter = set(skus or [])
+    rows: list[dict] = []
+    if not root.is_dir():
+        return rows
+
+    for project_dir in sorted(root.iterdir(), key=lambda p: natural_key(p.name)):
+        if not project_dir.is_dir() or is_ignored(project_dir.name):
+            continue
+        project = project_dir.name
+        if project_filter and project not in project_filter:
+            continue
+        faces = select_faces(project_dir / FACE_DIR)
+        for task_type in TASK_TYPES:
+            type_dir = project_dir / task_type
+            if not type_dir.is_dir():
+                continue
+            for sku_dir in sorted(type_dir.iterdir(), key=lambda p: natural_key(p.name)):
+                if not sku_dir.is_dir() or is_ignored(sku_dir.name):
+                    continue
+                sku = sku_dir.name
+                if sku_filter and sku not in sku_filter:
+                    continue
+                models = model_images(sku_dir)
+                roles, unknown = scan_roles(sku_dir, task_type)
+                c = counts(roles)
+                errors = check_counts(cfg, roles, len(models), len(faces))
+                paused = (sku_dir / PAUSE_FILE).exists()
+                rows.append({
+                    "project": project,
+                    "task_type": task_type,
+                    "sku": sku,
+                    "models": len(models),
+                    "whole": c["whole"],
+                    "detail": c["detail"],
+                    "total": c["total"],
+                    "faces": len(faces),
+                    "estimated_image_calls": len(models),
+                    "estimated_text_calls": len(models) * 3,
+                    "paused": paused,
+                    "errors": errors,
+                    "unknown_roles": unknown,
+                    "ready": bool(models) and not errors and not paused,
+                })
+    return rows
+
+
+def scan_once(cfg: Config, conn,
+              projects: list[str] | None = None,
+              skus: list[str] | None = None) -> dict:
     root = Path(cfg.root)
     summary = {"projects": 0, "skus": 0, "created": 0, "skipped": 0, "alerts": 0}
+    project_filter = set(projects or [])
+    sku_filter = set(skus or [])
 
     if not root.is_dir():
         _alert(conn, "nas_down", "", None, f"根目录不可访问: {root}", summary)
@@ -45,8 +101,10 @@ def scan_once(cfg: Config, conn) -> dict:
     for project_dir in sorted(root.iterdir(), key=lambda p: natural_key(p.name)):
         if not project_dir.is_dir() or is_ignored(project_dir.name):
             continue
-        summary["projects"] += 1
         project = project_dir.name
+        if project_filter and project not in project_filter:
+            continue
+        summary["projects"] += 1
 
         faces = select_faces(project_dir / FACE_DIR)
         if not faces:
@@ -78,6 +136,8 @@ def scan_once(cfg: Config, conn) -> dict:
                 if not sku_dir.is_dir() or is_ignored(sku_dir.name):
                     continue
                 sku = sku_dir.name
+                if sku_filter and sku not in sku_filter:
+                    continue
 
                 if (sku_dir / PAUSE_FILE).exists():
                     summary["skipped"] += 1
@@ -102,7 +162,7 @@ def scan_once(cfg: Config, conn) -> dict:
                     for err in errors:
                         _alert(
                             conn, err, project, sku,
-                            f"整体={c['whole']} 细节={c['detail']} 合计={c['total']} "
+                            f"白底图={c['whole']} 细节={c['detail']} 合计={c['total']} "
                             f"模特={len(models)} 人脸={len(faces)}",
                             summary,
                         )

@@ -21,6 +21,9 @@ class StateMachineTest(unittest.TestCase):
         self.assertTrue(can_transition(PROMPT_RUNNING, GENERATE_RUNNING))
         self.assertTrue(can_transition(GENERATE_RUNNING, QC_RUNNING))
         self.assertTrue(can_transition(QC_RUNNING, DONE))
+        self.assertTrue(can_transition("REDO_QUEUED", QC_RUNNING))
+        self.assertTrue(can_transition(PENDING, "UNKNOWN_BILLING"))
+        self.assertTrue(can_transition("REDO_QUEUED", "UNKNOWN_BILLING"))
         self.assertFalse(can_transition(DONE, PENDING))
         self.assertFalse(can_transition("ABANDONED", "DONE"))
 

@@ -17,9 +17,11 @@
 ├── 上装/
 │   └── 货号A/
 │       ├── 衣服图/
-│       │   ├── 整体/
-│       │   │   ├── 正面.jpg
-│       │   │   └── 背面.jpg
+│       │   ├── 白底图/                 # 顶层只放平铺图
+│       │   │   ├── 1_正面_平铺.jpg
+│       │   │   └── 2_背面_平铺.jpg
+│       │   ├── 上身效果/             # 1-3 张裁头真人上身图
+│       │   │   └── 1_正面_裁头.jpg
 │       │   └── 细节/
 │       │       ├── 领口/
 │       │       ├── 门襟/
@@ -38,14 +40,15 @@
 │           └── 人工审核/          # <模特名>_AI.jpg + <模特名>_对比.jpg
 ├── 下装/
 │   └── 货号A/
-│       ├── 衣服图/{整体,细节/{腰头,裤脚,裆部,侧缝,后袋,口袋,拉链,纽扣,图案,走线,面料}}
+│       ├── 衣服图/{白底图,上身效果,细节/{腰头,裤脚,裆部,侧缝,后袋,口袋,拉链,纽扣,图案,走线,面料}}
 │       ├── 模特图/
 │       └── AI成品/
 ├── 套装/
 │   └── 货号A/
 │       ├── 衣服图/
-│       │   ├── 上装/{整体,细节/角色}
-│       │   └── 下装/{整体,细节/角色}
+│       │   ├── 上装/{白底图,细节/角色}
+│       │   ├── 下装/{白底图,细节/角色}
+│       │   └── 上身效果/            # 整套共用 1 张
 │       ├── 模特图/
 │       └── AI成品/
 └── ...
@@ -53,9 +56,13 @@
 
 规则：
 - `上装/货号A`、`下装/货号A`、`套装/货号A` 是三个独立任务组；同一货号出现在多个类型里就分别跑。
+- `白底图/` 顶层只放平铺正/背图；真人上身图放 `衣服图/上身效果/`，只用于参考衣长、裤长、腰线、版型比例和面料质感，不参考其中人物、姿势和背景。
+- 套装的上装+下装共用一张上身效果图，放 `套装/货号/衣服图/上身效果/`，系统只读一次；上装、下装单独跑时才各放各的 `衣服图/上身效果/`。
+- 旧素材的 `衣服图/整体/` 仍然兼容；新素材统一用 `衣服图/白底图/`，更直观。
+- 一个货号文件夹只放一套颜色。同款多色拆成 `货号A-白色/`、`货号A-黑色/` 两个货号分别跑，避免同一次生成里串色。
 - `模特图/` 顶层每张图建一个任务；`模特图/备选/` 子目录忽略。
 - 细节目录只认 16 个：`领口/门襟/袖口/下摆/肩部/腰头/裤脚/裆部/侧缝/后袋/口袋/拉链/纽扣/图案/走线/面料`；`裤头` 会自动归到 `腰头`。未知目录告警并忽略。
-- 文件名不限，按自然序；关键图用数字前缀靠前。
+- 文件名不限，按自然序；关键图用数字前缀靠前。示例：`模特图/1_正面全身.jpg`、`白底图/1_正面_平铺.jpg`、`上身效果/1_正面_裁头.jpg`、`细节/领口/1_领口.jpg`。
 - 成品写在任务组自己的 `AI成品/`。
 
 ### 自动开始的数量阈值
@@ -63,9 +70,9 @@
 | 条件 | 默认 |
 |---|---|
 | `模特图/` 顶层图片 | ≥1 |
-| `衣服图/整体/` | ≥1 |
+| `衣服图/白底图/` | ≥1 |
 | `衣服图/细节/` 合计 | ≥2 |
-| `衣服图/整体+细节` 合计 | ≥6 |
+| `衣服图/白底图+细节` 合计 | ≥6 |
 | 项目 `人脸图/` | ≥4 |
 
 - 达到阈值：扫描直接建任务，worker 自动开始。
@@ -75,15 +82,17 @@
 ## 2. 环境与依赖
 
 - macOS 12+ 或 Windows 10/11
-- Python 3.11
+- Python 3.12+（本机 3.13 实测可跑）
+- 流水线本身只依赖 Python 标准库 + Pillow；仓库根目录 `pyproject.toml` 里的其他依赖是采集/文档工具用的，不是跑图必需。
 - 图片缩放顺序：Pillow → macOS `sips` → Windows PowerShell `System.Drawing`；宽高读取用纯 Python。生成四格审核图需要 Pillow，`pyproject.toml` 已声明 `pillow>=13.0.0`。
+- 建议用 `git clone` 获取仓库；zip 解压没有 Git 历史，改动无法用 `git diff` 复核。
 - 不改 `.env` / `requirements.txt`
 
 ### Windows 安装
 
-1. 安装 Python 3.11（python.org 安装包，勾选 Add Python to PATH），确认：
+1. 安装 Python 3.12（python.org 安装包，勾选 Add Python to PATH），确认：
    ```bat
-   py -3.11 --version
+   py -3.12 --version
    ```
 2. 复制配置并改素材根目录：
    ```bat
@@ -97,8 +106,8 @@
    ```
 4. 自检并启动：
    ```bat
-   py -3.11 -m app doctor
-   py -3.11 -m app scan
+   py -3.12 -m app doctor
+   py -3.12 -m app scan
    .\scripts\run.ps1
    ```
    如果 PowerShell 提示禁止运行脚本，用：
@@ -109,7 +118,7 @@
 
 Windows 默认用 PowerShell 缩放图片；不装 Pillow 也能跑。素材多、图片大时，可选安装 Pillow 提速：
 ```bat
-py -3.11 -m pip install Pillow
+py -3.12 -m pip install Pillow
 ```
 
 ## 3. 配置
@@ -125,6 +134,8 @@ py -3.11 -m pip install Pillow
   "generation_mode": "one_shot",
   "auto_publish": false,
   "nas_dir": "",
+  "concurrency": 4,
+  "daily_paid_call_limit": 0,
   "max_rounds": 2,
   "max_one_shot_refs": 14,
   "max_writer_refs": 9,
@@ -139,6 +150,9 @@ py -3.11 -m pip install Pillow
 
 - `auto_publish=false`：质检通过也进待复核，人工确认后才发布（第一版为了准确率，默认关闭自动发布）。
 - `nas_dir`：可选。为空时只写本地；设置后按素材相对路径把 `AI成品/成功对比图/`、`AI成品/人工审核/` 镜像到 NAS。
+- `concurrency`：默认 4，建议 4–5。10 并发实测容易出现 600 秒读超时；改并发需要重启 `serve`。
+- `daily_paid_call_limit`：0 表示不限。批量前建议设置，避免误跑超预算。
+- 停止 `serve` 时按 Ctrl+C：不再领取新任务，等待当前任务跑完（最多 `request_timeout_seconds × 3` 秒）再退出。
 - 密钥只从环境变量 `API88_KEY` 读取，推荐放 `~/.config/ai-image-pipeline/env`。
 
 ## 4. 命令
@@ -147,46 +161,59 @@ py -3.11 -m pip install Pillow
 cd ai-image-pipeline
 
 # 初始化数据库
-/opt/homebrew/bin/python3.11 -m app init-db
+/opt/homebrew/bin/python3.12 -m app init-db
 
 # 环境自检
-/opt/homebrew/bin/python3.11 -m app doctor
+/opt/homebrew/bin/python3.12 -m app doctor
 
 # 只扫描（不产生费用），看任务配对和告警
-/opt/homebrew/bin/python3.11 -m app scan
+/opt/homebrew/bin/python3.12 -m app scan
+/opt/homebrew/bin/python3.12 -m app scan --project 君君yuuue --sku DQ253q135876p
 
-# 手动跑 1 个任务
-/opt/homebrew/bin/python3.11 -m app once --limit 1
+# 素材预检（免费）：列出每个货号能不能跑、缺什么、预计出图数
+/opt/homebrew/bin/python3.12 -m app preflight
+/opt/homebrew/bin/python3.12 -m app preflight --project 君君yuuue
+
+# 手动跑 1 个任务；可按项目/货号/任务 ID 限定
+/opt/homebrew/bin/python3.12 -m app once --limit 1
+/opt/homebrew/bin/python3.12 -m app once --sku DQ253q135876p --limit 1
+/opt/homebrew/bin/python3.12 -m app once --task 123
 
 # 启动完整服务：扫描 + 出图 + 审核台
+/opt/homebrew/bin/python3.12 -m app serve --project 君君yuuue --sku DQ253q135876p
 ./scripts/run.sh
 
 # 只启动审核台，不跑任务
-/opt/homebrew/bin/python3.11 -m app review
+/opt/homebrew/bin/python3.12 -m app review
 
 # 报告
-/opt/homebrew/bin/python3.11 -m app report
+/opt/homebrew/bin/python3.12 -m app report
 
 # 回填对比图和 AI成品（可按项目过滤；--dry-run 只打印）
-/opt/homebrew/bin/python3.11 -m app deliver --project 浪清 --force
-/opt/homebrew/bin/python3.11 -m app deliver --dry-run
+/opt/homebrew/bin/python3.12 -m app deliver --project 浪清 --force
+/opt/homebrew/bin/python3.12 -m app deliver --dry-run
 
 # 单任务
-/opt/homebrew/bin/python3.11 -m app task list
-/opt/homebrew/bin/python3.11 -m app task show 1
-/opt/homebrew/bin/python3.11 -m app task approve 1
-/opt/homebrew/bin/python3.11 -m app task retry 1 --from generate --note "领口要包边"
-/opt/homebrew/bin/python3.11 -m app task abandon 1
+/opt/homebrew/bin/python3.12 -m app task list
+/opt/homebrew/bin/python3.12 -m app task show 1
+/opt/homebrew/bin/python3.12 -m app task approve 1
+/opt/homebrew/bin/python3.12 -m app task retry 1 --from generate --note "领口要包边"
+/opt/homebrew/bin/python3.12 -m app task retry 1 --from qc
+/opt/homebrew/bin/python3.12 -m app task abandon 1
 ```
 
 审核台地址启动后打印，token 在 `run/review_token.txt`。
 
+- `preflight` 不建任务、不调用模型，只列出每个货号的模特/白底/细节/人脸数量和预计出图数。
+- `report` 除任务状态和 API 台账外，会按质检失败项和 severity 汇总，方便判断该补哪个部位素材。
+- `once` / `serve` 的 `--project`、`--sku`、`--task` 可直接限定运行范围，不需要改素材目录或建 junction。
+
 ## 5. 生成与质检流程
 
 1. **扫描**：按上表数量阈值检查每个任务组；达标才建任务。
-2. **服装分析**：视觉模型看衣服整体+细节（最多 9 张），输出版型/面料/长度/细节关键词。
+2. **服装分析**：视觉模型看衣服白底图+细节（最多 9 张），输出版型/面料/长度/细节关键词。
 3. **选脸**：先做一次文本视觉调用，判断模特图里的脸是否可见、朝向哪边，再从项目人脸图里选角度最接近的 1 张。脸被手机/帽子/头发完全挡住、后脑勺、背面，直接进待复核，不产生图片费用。
-4. **一次生成**：`模特底图 + 选中的 1 张人脸 + 服装整体/细节`，一次图片调用。参考图顺序：模特底图（图1） → 目标人脸（图2） → 服装整体 → 细节；14 张预算不够时丢细节，不丢底图和人脸。只带 1 张生成人脸是为了不让 4 张不同角度把人物“拉正”、改姿势；其余人脸仍用于质检。
+4. **一次生成**：`模特底图 + 选中的 1 张人脸 + 服装白底图/细节`，一次图片调用。参考图顺序：模特底图（图1） → 目标人脸（图2） → 服装白底图 → 上身效果（最多 2 张） → 细节；14 张预算不够时丢细节，不丢底图、人脸和上身效果。只带 1 张生成人脸是为了不让 4 张不同角度把人物“拉正”、改姿势；其余人脸仍用于质检。
 5. **质检**：8 项（含 `face_identity`），并做比例硬校验（成品 vs 模特图标准画幅）。
 6. **通过**：`auto_publish=true` 直接写 `货号/AI成品/成功对比图/`；默认 `false` 先进待复核，人工通过后发布。
 7. **不合格**：失败原因写回一次生成提示词，最多重跑 1 次（`max_rounds=2`）；仍不合格进待复核。
@@ -196,7 +223,7 @@ cd ai-image-pipeline
 ## 6. 审核台
 
 - 列表：待复核 / 计费不明 / 已发布 / 重做中。
-- 详情：模特图、人脸图、衣服整体/细节（带角色标签）、成品、8 项质检、选脸结果、服装分析、参考图计划、API 台账。
+- 详情：模特图、人脸图、衣服白底图/细节（带角色标签）、成品、8 项质检、选脸结果、服装分析、参考图计划、API 台账。
 - 操作：通过并发布、重新生成（1 次付费）、带备注重新生成、放弃。
 - `auto_publish=false` 时，质检通过的任务也在待复核里，需要人工点“通过并发布”。
 
@@ -204,24 +231,24 @@ cd ai-image-pipeline
 
 ```bash
 # 终端1：生成测试素材（新结构）
-/opt/homebrew/bin/python3.11 tests/fixtures/make_fixtures.py --root /tmp/aiimg_mock
+/opt/homebrew/bin/python3.12 tests/fixtures/make_fixtures.py --root /tmp/aiimg_mock
 
 # 终端2：启动假 API
-/opt/homebrew/bin/python3.11 scripts/mock_api.py --port 8899 --mode normal
+/opt/homebrew/bin/python3.12 scripts/mock_api.py --port 8899 --mode normal
 
 # 终端3：临时配置 root 指向 /tmp/aiimg_mock、base_url 指向 127.0.0.1:8899
 export API88_KEY=mock
-/opt/homebrew/bin/python3.11 -m app once --limit 1
+/opt/homebrew/bin/python3.12 -m app once --limit 1
 ```
 
 mock 模式：`normal` / `fail500` / `empty` / `timeout` / `qcfail` / `promptfail`。
 
-Windows 把上面的 `/opt/homebrew/bin/python3.11` 换成 `py -3.11`，临时目录换成 `%TEMP%\aiimg_mock`。
+Windows 把上面的 `/opt/homebrew/bin/python3.12` 换成 `py -3.12`，临时目录换成 `%TEMP%\aiimg_mock`。
 
 ## 8. 测试
 
 ```bash
-/opt/homebrew/bin/python3.11 -m unittest discover -s tests -v
+/opt/homebrew/bin/python3.12 -m unittest discover -s tests -v
 ```
 
 覆盖：角色目录扫描、上下装/套装任务组、数量阈值、任务键 v3、选脸与参考图顺序、14 张预算、服装分析、质检反馈、发布路径、状态机。
@@ -229,6 +256,9 @@ Windows 把上面的 `/opt/homebrew/bin/python3.11` 换成 `py -3.11`，临时�
 ## 9. 本版限制
 
 - 一次生成仍可能改姿势/背景；提示词和参考图只能降低概率。
+- 并发不支持运行时调整；改 `concurrency` 需要重启 `serve`。Ctrl+C 会先停止领取新任务并等待在途任务结束。
+- 10 并发未做自动降并发；遇 429 会按任务退避重试，但不会减少 worker 数量，建议默认 4–5。
+- 每日付费上限默认 0（不限）；批量前建议在配置里设置 `daily_paid_call_limit`，并用 `preflight` 估算出图数。
 - 选脸是视觉模型判断，遮挡/侧脸可能误判；最终仍以人工复核和 8 项质检为准。
 - 没有人工 PS 上传（第二阶段）；当前只能在审核台通过/重新生成/放弃。
 - 审核台只建议局域网使用，不要映射公网；默认无 TLS。
