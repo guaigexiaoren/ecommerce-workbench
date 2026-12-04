@@ -41,8 +41,8 @@ class ScannerTest(unittest.TestCase):
             try:
                 shutil.copytree(root / "项目A", root / "项目B")
                 shutil.copytree(
-                    root / "项目A" / TOP / "货号1",
-                    root / "项目A" / TOP / "货号2",
+                    root / "项目A" / "货号1",
+                    root / "项目A" / "货号2",
                 )
                 summary = scan_once(cfg, conn, projects=["项目A"], skus=["货号2"])
                 self.assertEqual(summary["created"], 2)
@@ -67,7 +67,7 @@ class ScannerTest(unittest.TestCase):
             cfg, conn, root = self._setup(td)
             try:
                 scan_once(cfg, conn)
-                write_png(root / "项目A" / TOP / "货号1" / "AI成品" / "old.png")
+                write_png(root / "项目A" / "货号1" / "AI成品" / "old.png")
                 scan_once(cfg, conn)
                 count = conn.execute("SELECT COUNT(*) AS n FROM tasks").fetchone()["n"]
                 self.assertEqual(count, 2)
@@ -124,9 +124,9 @@ class ScannerTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             base = Path(td)
             root = base / "素材"
-            build_role_tree(root, TOP, "货号1", model_count=2)
-            build_role_tree(root, BOTTOM, "货号1", model_count=2)
-            build_set_tree(root, "货号1", model_count=1)
+            build_role_tree(root, TOP, "货号T", model_count=2)
+            build_role_tree(root, BOTTOM, "货号B", model_count=2)
+            build_set_tree(root, "货号S", model_count=1)
             cfg = make_cfg(base, root)
             db.init_db(cfg)
             conn = db.connect(cfg)
@@ -145,11 +145,114 @@ class ScannerTest(unittest.TestCase):
             finally:
                 conn.close()
 
+    def test_empty_other_part_does_not_make_set(self):
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            root = base / "素材"
+            build_role_tree(root, TOP, "货号T", model_count=1)
+            build_role_tree(root, BOTTOM, "货号B", model_count=1)
+            (root / "项目A" / "货号T" / "衣服图" / BOTTOM).mkdir()
+            (root / "项目A" / "货号B" / "衣服图" / TOP).mkdir()
+            cfg = make_cfg(base, root)
+            db.init_db(cfg)
+            conn = db.connect(cfg)
+            try:
+                summary = scan_once(cfg, conn)
+                self.assertEqual(summary["created"], 2)
+                types = {
+                    r["sku"]: r["task_type"]
+                    for r in conn.execute("SELECT sku, task_type FROM tasks")
+                }
+                self.assertEqual(types, {"货号B": BOTTOM, "货号T": TOP})
+            finally:
+                conn.close()
+
+    def test_empty_part_dirs_are_unknown(self):
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            root = base / "素材"
+            project = root / "项目A"
+            for i in range(1, 5):
+                write_png(project / "人脸图" / f"{i:02d}.png", 80, 80, (230, 200, 180))
+            sku = project / "货号E"
+            write_png(sku / "模特图" / "01.png", 64, 64)
+            (sku / "衣服图" / TOP).mkdir(parents=True)
+            (sku / "衣服图" / BOTTOM).mkdir()
+            cfg = make_cfg(base, root)
+            db.init_db(cfg)
+            conn = db.connect(cfg)
+            try:
+                summary = scan_once(cfg, conn)
+                self.assertEqual(summary["created"], 0)
+                alerts = conn.execute(
+                    "SELECT * FROM alerts WHERE kind='task_type_unknown'"
+                ).fetchall()
+                self.assertEqual(len(alerts), 1)
+            finally:
+                conn.close()
+
+    def test_legacy_layout_is_reported_not_silent(self):
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            root = base / "素材"
+            project = root / "项目A"
+            for i in range(1, 5):
+                write_png(project / "人脸图" / f"{i:02d}.png", 80, 80, (230, 200, 180))
+            old = project / TOP / "货号1"
+            write_png(old / "衣服图" / "白底图" / "01.png", 120, 160, (40, 80, 160))
+            write_png(old / "模特图" / "01.png", 64, 64)
+            cfg = make_cfg(base, root)
+            db.init_db(cfg)
+            conn = db.connect(cfg)
+            try:
+                summary = scan_once(cfg, conn)
+                self.assertEqual(summary["created"], 0)
+                alerts = conn.execute(
+                    "SELECT * FROM alerts WHERE kind='legacy_layout_removed'"
+                ).fetchall()
+                self.assertEqual(len(alerts), 1)
+                rows = preflight_once(cfg)
+                self.assertEqual(rows[0]["task_type"], "旧结构")
+                self.assertIn("legacy_layout_removed", rows[0]["errors"])
+            finally:
+                conn.close()
+
+    def test_task_type_unknown_is_skipped(self):
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            root = base / "素材"
+            project = root / "项目A"
+            for i in range(1, 5):
+                write_png(project / "人脸图" / f"{i:02d}.png", 80, 80, (230, 200, 180))
+            sku = project / "货号X"
+            write_png(sku / "衣服图" / "白底图" / "01.png", 120, 160, (40, 80, 160))
+            write_png(sku / "模特图" / "01.png", 64, 64, (170, 180, 180))
+            cfg = make_cfg(base, root)
+            db.init_db(cfg)
+            conn = db.connect(cfg)
+            try:
+                summary = scan_once(cfg, conn)
+                self.assertEqual(summary["created"], 0)
+                alerts = conn.execute(
+                    "SELECT * FROM alerts WHERE kind='task_type_unknown'"
+                ).fetchall()
+                self.assertEqual(len(alerts), 1)
+                legacy = conn.execute(
+                    "SELECT * FROM alerts WHERE kind='layout_legacy'"
+                ).fetchall()
+                self.assertEqual(legacy, [])
+                rows = preflight_once(cfg)
+                self.assertEqual(rows[0]["task_type"], "未判定")
+                self.assertFalse(rows[0]["ready"])
+                self.assertIn("task_type_unknown", rows[0]["errors"])
+            finally:
+                conn.close()
+
     def test_pause_file_skips_group(self):
         with tempfile.TemporaryDirectory() as td:
             cfg, conn, root = self._setup(td)
             try:
-                (root / "项目A" / TOP / "货号1" / "_暂缓.txt").write_text("暂缓", encoding="utf-8")
+                (root / "项目A" / "货号1" / "_暂缓.txt").write_text("暂缓", encoding="utf-8")
                 summary = scan_once(cfg, conn)
                 self.assertEqual(summary["created"], 0)
             finally:

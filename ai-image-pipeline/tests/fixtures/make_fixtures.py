@@ -1,8 +1,8 @@
-#!/usr/bin/env python3.11
+#!/usr/bin/env python3.12
 """生成一套本地测试素材（纯色 PNG），用于 mock API 端到端测试。
 
 用法：
-  python3.11 tests/fixtures/make_fixtures.py --root ~/Desktop/AI换图测试
+  python3.12 tests/fixtures/make_fixtures.py --root ~/Desktop/AI换图测试
 """
 from __future__ import annotations
 

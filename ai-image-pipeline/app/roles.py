@@ -1,10 +1,11 @@
-"""上装/下装/套装的文件夹角色扫描。只做路径与角色，不调用模型。"""
+"""货号衣服图的角色扫描与任务类型判断。只做路径与角色，不调用模型。"""
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, asdict
 from pathlib import Path
 
-from .util import is_ignored, list_images, natural_key
+from .util import is_ignored, is_image, list_images, natural_key
 
 TOP = "上装"
 BOTTOM = "下装"
@@ -15,7 +16,6 @@ FACE_DIR = "人脸图"
 MODEL_DIR = "模特图"
 CLOTHING_DIR = "衣服图"
 WHOLE_DIR = "白底图"
-LEGACY_WHOLE_DIR = "整体"  # 旧素材兼容：新素材统一用 白底图/
 WHOLE_EFFECT_DIR = "上身效果"
 DETAIL_DIR = "细节"
 AI_DIR = "AI成品"
@@ -60,8 +60,6 @@ def _scan_part(base: Path, task_type: str, part: str) -> tuple[list[RoleImage], 
         return roles, unknown
 
     whole_images = list_images(base / WHOLE_DIR)
-    if not whole_images and (base / LEGACY_WHOLE_DIR).is_dir():
-        whole_images = list_images(base / LEGACY_WHOLE_DIR)
     for idx, path in enumerate(whole_images, start=1):
         roles.append(RoleImage(task_type, part, "整体", _whole_role(path, idx), str(path)))
 
@@ -121,40 +119,63 @@ def _worn_roles(base: Path, task_type: str, part: str,
     return []
 
 
+def has_images(directory: Path) -> bool:
+    """目录（含子目录）里是否至少有一张有效图片。空目录、Thumbs.db 不算。"""
+    if not directory.is_dir():
+        return False
+    for _root, dirs, files in os.walk(directory):
+        dirs[:] = [name for name in dirs if not is_ignored(name)]
+        if any(is_image(name) and not is_ignored(name) for name in files):
+            return True
+    return False
+
+
+def _part_has_refs(part_dir: Path) -> bool:
+    """只看真正参与生成的 白底图/细节，避免随手放的图片误判类型。"""
+    return has_images(part_dir / WHOLE_DIR) or has_images(part_dir / DETAIL_DIR)
+
+
+def detect_task_type(sku_dir: Path) -> str | None:
+    """按 衣服图/上装、衣服图/下装 里有没有可用的服装参考图判断任务类型。"""
+    base = sku_dir / CLOTHING_DIR
+    has_top = _part_has_refs(base / TOP)
+    has_bottom = _part_has_refs(base / BOTTOM)
+    if has_top and has_bottom:
+        return SET
+    if has_top:
+        return TOP
+    if has_bottom:
+        return BOTTOM
+    return None
+
+
 def scan_roles(sku_dir: Path, task_type: str) -> tuple[list[RoleImage], list[str]]:
-    """扫描一个货号文件夹的 衣服图/。"""
+    """扫描一个货号文件夹的 衣服图/。只支持 货号/衣服图/上装|下装 结构。"""
     base = sku_dir / CLOTHING_DIR
     unknown: list[str] = []
     roles: list[RoleImage] = []
 
     if task_type == SET:
-        has_parts = any((base / part).is_dir() for part in (TOP, BOTTOM))
-        if has_parts:
-            for part in (TOP, BOTTOM):
-                part_dir = base / part
-                if part_dir.is_dir():
-                    got, bad = _scan_part(part_dir, task_type, part)
-                    roles.extend(got)
-                    unknown.extend(f"{part}/{name}" for name in bad)
-            # 套装的上身效果是一张整套图，放 衣服图/上身效果/；
-            # 兼容旧结构里分别放在 上装/下身 下的写法
-            roles.extend(_worn_roles(base, task_type, SET, (base / TOP, base / BOTTOM)))
-        else:
-            # 兼容：套装没有分上装/下装时，整体当一套处理，提示词让分析模型判断
-            got, bad = _scan_part(base, task_type, "无")
-            roles.extend(got)
-            roles.extend(_worn_roles(base, task_type, "无"))
-            unknown.extend(bad)
+        for part in (TOP, BOTTOM):
+            part_dir = base / part
+            if part_dir.is_dir():
+                got, bad = _scan_part(part_dir, task_type, part)
+                roles.extend(got)
+                unknown.extend(f"{part}/{name}" for name in bad)
+        # 套装的上身效果是一张整套图，放 衣服图/上身效果/；
+        # 兼容放在 上装/下身 下的写法
+        roles.extend(_worn_roles(base, task_type, SET, (base / TOP, base / BOTTOM)))
+        if not any((base / part).is_dir() for part in (TOP, BOTTOM)):
             unknown.append("套装未分上装/下装")
     else:
-        got, bad = _scan_part(base, task_type, task_type)
-        roles.extend(got)
-        roles.extend(_worn_roles(base, task_type, task_type))
-        unknown.extend(bad)
-        # 上装/下装文件夹里出现 上装/下装 子目录，说明放错层
-        for wrong in (TOP, BOTTOM):
-            if (base / wrong).is_dir():
-                unknown.append(f"多余目录:{wrong}")
+        part_dir = base / task_type
+        if part_dir.is_dir():
+            got, bad = _scan_part(part_dir, task_type, task_type)
+            roles.extend(got)
+            roles.extend(_worn_roles(base, task_type, task_type, (part_dir,)))
+            unknown.extend(bad)
+        else:
+            unknown.append(f"缺少目录:{task_type}")
 
     return roles, unknown
 

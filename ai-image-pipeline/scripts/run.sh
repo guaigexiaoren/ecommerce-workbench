@@ -7,5 +7,5 @@ if [ -f "$HOME/.config/ai-image-pipeline/env" ]; then
   source "$HOME/.config/ai-image-pipeline/env"
 fi
 
-PYTHON="${PYTHON:-/opt/homebrew/bin/python3.11}"
+PYTHON="${PYTHON:-python3.12}"
 exec "$PYTHON" -m app serve "$@"

@@ -160,6 +160,8 @@ PREFLIGHT_ERRORS = {
     "detail_too_few": "缺细节图",
     "clothing_too_few": "服装图总数不足",
     "face_too_few": "缺人脸图",
+    "task_type_unknown": "无法判断上装/下装/套装",
+    "legacy_layout_removed": "旧分类层已不再支持，请改成 项目/货号/衣服图/上装|下装",
 }
 
 

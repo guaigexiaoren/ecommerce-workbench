@@ -11,7 +11,7 @@ from app.roles import TOP
 
 def make_deliver_task(base: Path, *, overall="pass", status="NEEDS_REVIEW", task_key="abcdef123456"):
     root = base / "素材"
-    sku = root / "项目A" / "上装" / "货号1"
+    sku = root / "项目A" / "货号1"
     model = sku / "模特图" / "1.png"
     final = base / f"final_{task_key}.png"
     face = base / "face.png"
@@ -149,7 +149,7 @@ class DeliverTest(unittest.TestCase):
             cfg.nas_dir = str(base / "nas")
             task = make_deliver_task(base)
             deliver_task(cfg, None, task, force=True)
-            nas = base / "nas" / "项目A" / "上装" / "货号1" / "AI成品" / "成功对比图"
+            nas = base / "nas" / "项目A" / "货号1" / "AI成品" / "成功对比图"
             self.assertTrue((nas / "1_AI.png").exists())
             self.assertTrue((nas / "1_对比.jpg").exists())
 
