@@ -151,6 +151,16 @@ class ReviewSheetTest(unittest.TestCase):
             self.assertEqual(len(clothes), 2)
             self.assertEqual([part for _, part in clothes], ["上装正面白底图", "下装正面白底图"])
 
+    def test_lower_body_set_selects_only_bottom(self):
+        with tempfile.TemporaryDirectory() as td:
+            task = make_task(Path(td), task_type=SET)
+            prompts = json.loads(task["prompt_json"])
+            prompts["model_framing"] = "lower_body"
+            task["prompt_json"] = json.dumps(prompts, ensure_ascii=False)
+            clothes = select_clothing(task)
+            self.assertEqual(len(clothes), 1)
+            self.assertIn("下装", clothes[0][1])
+
     def test_no_face_selection(self):
         with tempfile.TemporaryDirectory() as td:
             task = make_task(Path(td), skip_face=True)

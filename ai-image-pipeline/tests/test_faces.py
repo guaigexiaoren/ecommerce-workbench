@@ -48,6 +48,43 @@ class FaceSelectTest(unittest.TestCase):
             self.assertTrue(result["visible"])
             self.assertEqual(result["path"], faces[3])
             self.assertEqual(result["view"], "左侧")
+            self.assertEqual(result["model_framing"], "unknown")
+
+    def test_parses_model_framing(self):
+        with tempfile.TemporaryDirectory() as td:
+            text = json.dumps({
+                "face_visible": False, "model_face_view": "遮挡",
+                "best_face_index": 2, "confidence": "high",
+                "model_framing": "lower_body",
+                "model_framing_note": "只有下装",
+                "model_framing_confidence": "high",
+                "reason": "只有下装",
+            }, ensure_ascii=False)
+            result, _ = self._run(td, text)
+            self.assertEqual(result["model_framing"], "lower_body")
+            self.assertEqual(result["model_framing_note"], "只有下装")
+            self.assertEqual(result["model_framing_confidence"], "high")
+
+    def test_invalid_framing_defaults_unknown(self):
+        with tempfile.TemporaryDirectory() as td:
+            text = json.dumps({
+                "face_visible": True, "model_face_view": "正面",
+                "best_face_index": 2, "confidence": "high",
+                "model_framing": "奇怪构图", "reason": "",
+            }, ensure_ascii=False)
+            result, _ = self._run(td, text)
+            self.assertEqual(result["model_framing"], "unknown")
+
+    def test_visible_face_contradicts_lower_body(self):
+        with tempfile.TemporaryDirectory() as td:
+            text = json.dumps({
+                "face_visible": True, "model_face_view": "正面",
+                "best_face_index": 2, "confidence": "high",
+                "model_framing": "lower_body",
+                "model_framing_confidence": "high", "reason": "",
+            }, ensure_ascii=False)
+            result, _ = self._run(td, text)
+            self.assertEqual(result["model_framing"], "unknown")
 
     def test_face_not_visible(self):
         with tempfile.TemporaryDirectory() as td:
@@ -87,6 +124,7 @@ class FaceSelectTest(unittest.TestCase):
             self.assertTrue(result["visible"])
             self.assertEqual(result["path"], faces[0])
             self.assertTrue(result["warning"])
+            self.assertEqual(result["model_framing"], "unknown")
 
     def test_template_mode_skips_api(self):
         with tempfile.TemporaryDirectory() as td:
@@ -97,6 +135,7 @@ class FaceSelectTest(unittest.TestCase):
                 result = select_generation_face(None, cfg, task)
             paid.assert_not_called()
             self.assertEqual(result["path"], faces[0])
+            self.assertEqual(result["model_framing"], "unknown")
 
 
 if __name__ == "__main__":

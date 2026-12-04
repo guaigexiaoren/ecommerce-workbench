@@ -17,8 +17,10 @@ from .models import (
     QC_RUNNING, REDO_QUEUED, RUNNING_STATUSES, UNKNOWN_BILLING,
     backoff_iso, transition,
 )
+from .oneshot import framing_label, normalize_framing, visible_parts
 from .prompts import append_feedback, generate_prompts
 from .qc import run_qc
+from .roles import BOTTOM, TOP
 from .scanner import scan_once
 from .util import atomic_write, now_iso
 
@@ -221,6 +223,33 @@ class Pipeline:
             except Exception:  # noqa: BLE001
                 pass
 
+    def _review_framing_mismatch(self, conn, task, face: dict, needed: str) -> None:
+        """模特图没有拍到要换的部位：不出图，直接转人工。"""
+        skip_face = not face.get("swappable", face["visible"])
+        framing = face.get("model_framing", "")
+        error = f"模特图构图：{framing_label(framing)}，未拍到{needed}区域；已转人工，未出图"
+        prompt_json = json.dumps({
+            "generation_face": "" if skip_face else face.get("path", ""),
+            "face_view": "" if skip_face else face.get("view", ""),
+            "face_visible": not skip_face,
+            "skip_face": skip_face,
+            "face_select_reason": face.get("reason", ""),
+            "face_select_confidence": face.get("confidence", ""),
+            "face_select_warning": face.get("warning", ""),
+            "model_framing": normalize_framing(framing),
+            "model_framing_note": face.get("model_framing_note", ""),
+            "framing_mismatch": True,
+        }, ensure_ascii=False)
+        db.add_alert(
+            conn, "framing_mismatch",
+            project=task["project"], sku=task["sku"], task_id=task["id"],
+            detail=error,
+        )
+        self._trans(
+            conn, task, NEEDS_REVIEW,
+            prompt_json=prompt_json, last_error=error, next_run_at=None,
+        )
+
     def _api_failure(self, conn, task, result: api88.ApiResult, stage_status: str) -> None:
         if result.state == "unknown":
             db.add_alert(
@@ -249,7 +278,8 @@ class Pipeline:
 
         if status == REDO_QUEUED:
             resume = task["resume_stage"] or "generate"
-            if resume == "prompt" or not task["prompt_json"]:
+            prompts = _json(task["prompt_json"], {})
+            if resume == "prompt" or not prompts.get("one_shot_prompt"):
                 to = PROMPT_RUNNING
             elif resume == "qc" and task["final_path"]:
                 to = QC_RUNNING
@@ -272,11 +302,21 @@ class Pipeline:
                 self._api_failure(conn, task, face["result"], PROMPT_RUNNING)
                 return
             skip_face = not face.get("swappable", face["visible"])
+            framing = face.get("model_framing", "")
+            framing_note = face.get("model_framing_note", "")
+            framing_confidence = face.get("model_framing_confidence", "low")
+            needed = TOP if task["task_type"] == TOP else BOTTOM if task["task_type"] == BOTTOM else ""
+            if (needed and framing_confidence in ("high", "medium")
+                    and needed not in visible_parts(framing)):
+                self._review_framing_mismatch(conn, task, face, needed)
+                return
             prompts, analysis = generate_prompts(
                 conn, self.cfg, task,
                 generation_face=None if skip_face else face["path"],
                 face_view=None if skip_face else face.get("view"),
                 skip_face=skip_face,
+                model_framing=framing,
+                model_framing_note=framing_note,
             )
             if analysis is not None and analysis.state == "unknown":
                 self._api_failure(conn, task, analysis, PROMPT_RUNNING)

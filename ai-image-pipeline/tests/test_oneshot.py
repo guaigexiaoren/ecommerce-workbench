@@ -5,7 +5,10 @@ from pathlib import Path
 
 from helpers import make_cfg
 
-from app.oneshot import build_one_shot_prompt, build_reference_plan
+from app.oneshot import (
+    FRAMING_FULL, FRAMING_LOWER, FRAMING_THREE_QUARTER, FRAMING_UNKNOWN, FRAMING_UPPER,
+    build_one_shot_prompt, build_reference_plan,
+)
 from app.roles import BOTTOM, SET, TOP
 
 
@@ -78,6 +81,78 @@ class OneShotTest(unittest.TestCase):
             self.assertIn("图1 = 底图", prompt)
             self.assertIn("图2 = 目标人脸", prompt)
             self.assertIn("图3 = 上装正面白底图", prompt)
+
+    def test_prompt_never_asks_for_full_body_photo(self):
+        with tempfile.TemporaryDirectory() as td:
+            cfg = make_cfg(Path(td))
+            for framing in (
+                FRAMING_FULL, FRAMING_THREE_QUARTER, FRAMING_UPPER,
+                FRAMING_LOWER, FRAMING_UNKNOWN,
+            ):
+                task = make_task(task_type=SET)
+                plan = build_reference_plan(cfg, task, model_framing=framing)
+                prompt = build_one_shot_prompt(
+                    task, plan, {"garment_keywords": {}, "length_hint": {}}
+                )
+                self.assertNotIn("全身照", prompt, framing)
+                self.assertIn("构图/裁切", prompt, framing)
+
+    def test_lower_body_set_keeps_only_bottom_refs(self):
+        with tempfile.TemporaryDirectory() as td:
+            cfg = make_cfg(Path(td))
+            task = make_task(task_type=SET)
+            roles = json.loads(task["clothing_roles"])
+            roles.append({
+                "task_type": SET, "part": SET, "group": "上身效果", "role": "上身效果",
+                "path": "/x/worn.png", "sha256": "w1",
+            })
+            task["clothing_roles"] = json.dumps(roles, ensure_ascii=False)
+            plan = build_reference_plan(cfg, task, model_framing=FRAMING_LOWER)
+            paths = [x["path"] for x in plan]
+            self.assertEqual(plan[0]["model_framing"], FRAMING_LOWER)
+            self.assertNotIn("/x/top-front.png", paths)
+            self.assertNotIn("/x/top-back.png", paths)
+            self.assertNotIn("/x/worn.png", paths)
+            self.assertIn("/x/bot-front.png", paths)
+            prompt = build_one_shot_prompt(
+                task, plan, {"garment_keywords": {}, "length_hint": {}}
+            )
+            self.assertIn("构图/裁切", prompt)
+            self.assertNotIn("全身照", prompt)
+            self.assertIn("严禁补画上装", prompt)
+            self.assertIn("图1 未展示上装区域", prompt)
+
+    def test_upper_body_set_keeps_only_top_refs(self):
+        with tempfile.TemporaryDirectory() as td:
+            cfg = make_cfg(Path(td))
+            task = make_task(task_type=SET)
+            plan = build_reference_plan(cfg, task, model_framing=FRAMING_UPPER)
+            paths = [x["path"] for x in plan]
+            self.assertIn("/x/top-front.png", paths)
+            self.assertNotIn("/x/bot-front.png", paths)
+            self.assertNotIn("/x/bot-back.png", paths)
+            prompt = build_one_shot_prompt(
+                task, plan, {"garment_keywords": {}, "length_hint": {}}
+            )
+            self.assertIn("构图/裁切", prompt)
+            self.assertNotIn("全身照", prompt)
+            self.assertIn("腰以下", prompt)
+
+    def test_full_body_keeps_worn_and_both_parts(self):
+        with tempfile.TemporaryDirectory() as td:
+            cfg = make_cfg(Path(td))
+            task = make_task(task_type=SET)
+            roles = json.loads(task["clothing_roles"])
+            roles.append({
+                "task_type": SET, "part": SET, "group": "上身效果", "role": "上身效果",
+                "path": "/x/worn.png", "sha256": "w1",
+            })
+            task["clothing_roles"] = json.dumps(roles, ensure_ascii=False)
+            plan = build_reference_plan(cfg, task, model_framing=FRAMING_FULL)
+            paths = [x["path"] for x in plan]
+            self.assertIn("/x/top-front.png", paths)
+            self.assertIn("/x/bot-front.png", paths)
+            self.assertIn("/x/worn.png", paths)
 
     def test_whole_effect_goes_to_extra_refs(self):
         with tempfile.TemporaryDirectory() as td:

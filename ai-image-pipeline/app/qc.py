@@ -6,7 +6,7 @@ import logging
 
 from . import api88
 from .config import Config
-from .oneshot import role_label, task_faces, task_roles
+from .oneshot import framing_label, role_label, task_faces, task_roles
 from .prompts import QC_TAG, build_chat_body, read_prompt_file
 from .roles import BOTTOM, TOP, balance_details, overall_rank
 from .util import best_aspect_ratio, image_size
@@ -88,7 +88,7 @@ def apply_hard_checks(qc: dict, image_path: str | None, model_path: str | None =
             if abs(ratio_a - ratio_b) / max(ratio_a, ratio_b) > 0.03:
                 qc["items"]["person_identity_pose"]["verdict"] = "fail"
                 qc["items"]["person_identity_pose"]["reason"] = (
-                    f"图片比例与目标画幅 {target_label} 不一致: {b}"
+                    f"图片比例/构图与目标画幅 {target_label} 不一致: {b}"
                 )
     return qc
 
@@ -103,8 +103,13 @@ def _qc_reference_items(cfg: Config, task, include_faces: bool = True) -> list[t
                                 r.get("path", "")))
     detail_items = balance_details(details, cfg.max_qc_detail_images, [TOP, BOTTOM])
     faces = task_faces(task)[: cfg.max_qc_face_images]
+    prompts = json.loads(task["prompt_json"] or "{}")
+    framing = prompts.get("model_framing")
+    model_label = "模特原图（姿势/构图/背景/光线基准）"
+    if framing:
+        model_label += f"；构图：{framing_label(framing)}"
     items: list[tuple[str, str, str]] = [
-        (task["model_path"], "model", "模特原图（姿势/构图/背景/光线基准）")
+        (task["model_path"], "model", model_label)
     ]
     for r in overall:
         items.append((r["path"], "overall", role_label(r)))
@@ -134,9 +139,14 @@ def build_qc_text(cfg: Config, task) -> tuple[str, list[str]]:
     numbered = "\n".join(f"图{i} = {label}" for i, (_, _, label) in enumerate(items, start=1))
     prompt_file = "qc_no_face.md" if skip_face else "qc_one_shot.md"
     count = len(QC_ITEMS_NO_FACE) if skip_face else len(QC_ITEMS)
+    framing = prompts.get("model_framing")
+    framing_line = (
+        f"\n模特底图构图：{framing_label(framing)}。成品必须保持相同可见身体范围，底图没有的部位不得补画。\n"
+        if framing else ""
+    )
     text = (
         f"{QC_TAG}\n{read_prompt_file(cfg, prompt_file)}\n\n"
-        f"图片顺序：\n{numbered}\n\n"
+        f"图片顺序：\n{numbered}\n{framing_line}\n"
         f"请输出 {count} 项 JSON。只输出 JSON。"
     )
     return text, paths

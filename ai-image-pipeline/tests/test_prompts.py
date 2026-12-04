@@ -7,7 +7,10 @@ from unittest.mock import patch
 from helpers import make_cfg
 from test_oneshot import make_task
 
+from app.roles import SET
+
 from app import api88
+from app.oneshot import FRAMING_LOWER
 from app.prompts import append_feedback, generate_prompts, normalize_analysis
 
 ANALYSIS = {
@@ -49,6 +52,18 @@ class PromptsTest(unittest.TestCase):
             # 1 段文字 + 最多 9 张服装图；不应带模特/人脸
             self.assertEqual(len(content) - 1, 7)
             self.assertIn("[TASK:GARMENT_ANALYZE]", content[0]["text"])
+
+    def test_generate_prompts_stores_framing_and_filters_parts(self):
+        with tempfile.TemporaryDirectory() as td:
+            cfg = make_cfg(Path(td))
+            task = make_task(task_type=SET)
+            payload, _ = generate_prompts(None, cfg, task, model_framing=FRAMING_LOWER)
+            self.assertEqual(payload["model_framing"], FRAMING_LOWER)
+            self.assertFalse(payload["framing_mismatch"])
+            self.assertIn("构图/裁切", payload["one_shot_prompt"])
+            paths = [item["path"] for item in payload["reference_plan"]]
+            self.assertNotIn("/x/top-front.png", paths)
+            self.assertIn("/x/bot-front.png", paths)
 
     def test_append_feedback_writes_one_shot_prompt(self):
         prompt_json = {"one_shot_prompt": "BASE"}

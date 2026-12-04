@@ -8,7 +8,7 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
-from .oneshot import role_label
+from .oneshot import framing_label, role_label, visible_parts
 from .roles import BOTTOM, SET, TOP
 from .util import atomic_write
 
@@ -94,7 +94,10 @@ def select_clothing(task) -> list[tuple[Path, str]]:
     """返回衣服正面白底图；套装返回上装+下装两张。"""
     roles = _json(task["clothing_roles"], [])
     task_type = task["task_type"] or ""
+    prompts = _json(task["prompt_json"], {})
+    visible = visible_parts(prompts.get("model_framing"))
     parts = [TOP, BOTTOM] if task_type == SET else [task_type]
+    parts = [part for part in parts if part in visible]
     picked: list[tuple[Path, str]] = []
     for part in parts:
         candidates = [
@@ -255,9 +258,13 @@ def build_sheet(task, out_path: str | Path) -> Path:
         "衣服图" + (f"（{clothing[0][1]}）" if clothing else ""),
         clothing, missing_text="MISSING",
     )
+    framing = prompts.get("model_framing")
+    model_label = f"模特图 {Path(task['model_path']).name}"
+    if framing:
+        model_label += f"（构图：{framing_label(framing)}）"
     _draw_panel(
         draw, canvas, "model",
-        f"模特图 {Path(task['model_path']).name}",
+        model_label,
         [(Path(task["model_path"]), "")], missing_text="MISSING",
     )
 
