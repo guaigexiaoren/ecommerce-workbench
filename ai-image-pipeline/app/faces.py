@@ -22,7 +22,7 @@ def _framing_fields(obj: dict | None, face_visible: bool, confidence: str) -> tu
         return FRAMING_UNKNOWN, "", "low"
     framing = normalize_framing(obj.get("model_framing"))
     note = str(obj.get("model_framing_note") or "").strip()
-    framing_confidence = str(obj.get("model_framing_confidence") or confidence or "low")
+    framing_confidence = str(obj.get("model_framing_confidence") or "low")
     if framing_confidence not in ("high", "medium", "low"):
         framing_confidence = "low"
     # 有正脸却判成下装局部，说明构图分类不可信

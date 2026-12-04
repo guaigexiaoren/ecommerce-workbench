@@ -1,16 +1,18 @@
-"""扫描 上装/下装/套装/货号 的任务组，数量达标才建任务。"""
+"""扫描 项目/货号，按 衣服图/上装|下装 自动判断任务类型。"""
 from __future__ import annotations
 
 import logging
 import time
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Iterator
 
 from . import db
 from .config import Config
 from .models import make_task_key
 from .roles import (
-    FACE_DIR, MODEL_DIR, PAUSE_FILE, TASK_TYPES,
-    check_counts, counts, model_images, scan_roles, sort_roles,
+    CLOTHING_DIR, FACE_DIR, MODEL_DIR, PAUSE_FILE, TASK_TYPES,
+    check_counts, counts, detect_task_type, model_images, scan_roles, sort_roles,
 )
 from .util import is_ignored, list_images, natural_key
 
@@ -31,6 +33,55 @@ def _alert(conn, kind: str, project: str, sku: str | None, detail: str, summary:
         summary["alerts"] += 1
 
 
+@dataclass(frozen=True)
+class SkuGroup:
+    sku_dir: Path
+    task_type: str | None
+
+
+def _is_sku_dir(path: Path) -> bool:
+    return (
+        (path / CLOTHING_DIR).is_dir()
+        or (path / MODEL_DIR).is_dir()
+        or (path / PAUSE_FILE).exists()
+    )
+
+
+def _iter_sku_groups(project_dir: Path) -> Iterator[SkuGroup]:
+    """项目下直接遍历货号；上装/下装/套装 是保留名，不再作为分类层。"""
+    for child in sorted(project_dir.iterdir(), key=lambda p: natural_key(p.name)):
+        if not child.is_dir() or is_ignored(child.name):
+            continue
+        if child.name == FACE_DIR or child.name in TASK_TYPES:
+            continue
+        if _is_sku_dir(child):
+            yield SkuGroup(child, detect_task_type(child))
+
+
+def _inspect_sku(cfg: Config, group: SkuGroup, face_count: int) -> dict:
+    models = model_images(group.sku_dir)
+    paused = (group.sku_dir / PAUSE_FILE).exists()
+    if group.task_type is None:
+        return {
+            "models": models,
+            "roles": [],
+            "unknown": [],
+            "counts": counts([]),
+            "errors": ["task_type_unknown"],
+            "paused": paused,
+        }
+    roles, unknown = scan_roles(group.sku_dir, group.task_type)
+    c = counts(roles)
+    return {
+        "models": models,
+        "roles": roles,
+        "unknown": unknown,
+        "counts": c,
+        "errors": check_counts(cfg, roles, len(models), face_count),
+        "paused": paused,
+    }
+
+
 def preflight_once(cfg: Config,
                    projects: list[str] | None = None,
                    skus: list[str] | None = None) -> list[dict]:
@@ -49,37 +100,54 @@ def preflight_once(cfg: Config,
         if project_filter and project not in project_filter:
             continue
         faces = select_faces(project_dir / FACE_DIR)
-        for task_type in TASK_TYPES:
-            type_dir = project_dir / task_type
-            if not type_dir.is_dir():
+        groups = list(_iter_sku_groups(project_dir))
+        legacy_dirs = [t for t in TASK_TYPES if (project_dir / t).is_dir()]
+        if legacy_dirs and not groups:
+            rows.append({
+                "project": project,
+                "task_type": "旧结构",
+                "sku": "",
+                "models": 0,
+                "whole": 0,
+                "detail": 0,
+                "total": 0,
+                "faces": len(faces),
+                "estimated_image_calls": 0,
+                "estimated_text_calls": 0,
+                "paused": False,
+                "errors": ["legacy_layout_removed"],
+                "unknown_roles": [],
+                "ready": False,
+            })
+            continue
+        for group in groups:
+            sku = group.sku_dir.name
+            if sku_filter and sku not in sku_filter:
                 continue
-            for sku_dir in sorted(type_dir.iterdir(), key=lambda p: natural_key(p.name)):
-                if not sku_dir.is_dir() or is_ignored(sku_dir.name):
-                    continue
-                sku = sku_dir.name
-                if sku_filter and sku not in sku_filter:
-                    continue
-                models = model_images(sku_dir)
-                roles, unknown = scan_roles(sku_dir, task_type)
-                c = counts(roles)
-                errors = check_counts(cfg, roles, len(models), len(faces))
-                paused = (sku_dir / PAUSE_FILE).exists()
-                rows.append({
-                    "project": project,
-                    "task_type": task_type,
-                    "sku": sku,
-                    "models": len(models),
-                    "whole": c["whole"],
-                    "detail": c["detail"],
-                    "total": c["total"],
-                    "faces": len(faces),
-                    "estimated_image_calls": len(models),
-                    "estimated_text_calls": len(models) * 3,
-                    "paused": paused,
-                    "errors": errors,
-                    "unknown_roles": unknown,
-                    "ready": bool(models) and not errors and not paused,
-                })
+            info = _inspect_sku(cfg, group, len(faces))
+            models = info["models"]
+            c = info["counts"]
+            rows.append({
+                "project": project,
+                "task_type": group.task_type or "未判定",
+                "sku": sku,
+                "models": len(models),
+                "whole": c["whole"],
+                "detail": c["detail"],
+                "total": c["total"],
+                "faces": len(faces),
+                "estimated_image_calls": len(models),
+                "estimated_text_calls": len(models) * 3,
+                "paused": info["paused"],
+                "errors": info["errors"],
+                "unknown_roles": info["unknown"],
+                "ready": (
+                    group.task_type is not None
+                    and bool(models)
+                    and not info["errors"]
+                    and not info["paused"]
+                ),
+            })
     return rows
 
 
@@ -106,6 +174,17 @@ def scan_once(cfg: Config, conn,
             continue
         summary["projects"] += 1
 
+        groups = list(_iter_sku_groups(project_dir))
+        legacy_dirs = [t for t in TASK_TYPES if (project_dir / t).is_dir()]
+        if legacy_dirs and not groups:
+            _alert(
+                conn, "legacy_layout_removed", project, None,
+                "旧结构 项目/上装|下装|套装/货号 已不再支持；请把货号直接放到项目下，"
+                "并在 衣服图/上装、衣服图/下装 中放图片。",
+                summary,
+            )
+            continue
+
         faces = select_faces(project_dir / FACE_DIR)
         if not faces:
             _alert(conn, "face_missing", project, None, f"{project}/{FACE_DIR}/ 没有图片", summary)
@@ -119,106 +198,100 @@ def scan_once(cfg: Config, conn,
             continue
         face_hashes = [db.get_or_create_hash(conn, p, "face") for p in faces]
 
-        # 旧平铺结构：项目下直接是货号，没有 上装/下装/套装
-        child_dirs = {p.name for p in project_dir.iterdir() if p.is_dir() and not is_ignored(p.name)}
-        if child_dirs - {FACE_DIR, *TASK_TYPES}:
-            _alert(
-                conn, "layout_legacy", project, None,
-                "项目下存在旧结构目录；请改成 上装/下装/套装/货号/衣服图+模特图",
-                summary,
-            )
-
-        for task_type in TASK_TYPES:
-            type_dir = project_dir / task_type
-            if not type_dir.is_dir():
+        for group in groups:
+            sku = group.sku_dir.name
+            if sku_filter and sku not in sku_filter:
                 continue
-            for sku_dir in sorted(type_dir.iterdir(), key=lambda p: natural_key(p.name)):
-                if not sku_dir.is_dir() or is_ignored(sku_dir.name):
-                    continue
-                sku = sku_dir.name
-                if sku_filter and sku not in sku_filter:
-                    continue
 
-                if (sku_dir / PAUSE_FILE).exists():
-                    summary["skipped"] += 1
-                    continue
+            if (group.sku_dir / PAUSE_FILE).exists():
+                summary["skipped"] += 1
+                continue
 
-                models = model_images(sku_dir)
-                if not models:
-                    _alert(conn, "model_missing", project, sku, f"{sku_dir}/{MODEL_DIR}/ 没有图片", summary)
-                    continue
+            if group.task_type is None:
+                _alert(
+                    conn, "task_type_unknown", project, sku,
+                    "无法判断任务类型：请在 衣服图/上装/ 或 衣服图/下装/ 中放图片；"
+                    "两边都有图按套装，空文件夹不算。",
+                    summary,
+                )
+                continue
 
-                roles, unknown = scan_roles(sku_dir, task_type)
-                if unknown:
+            info = _inspect_sku(cfg, group, len(faces))
+            models = info["models"]
+            if not models:
+                _alert(conn, "model_missing", project, sku, f"{group.sku_dir}/{MODEL_DIR}/ 没有图片", summary)
+                continue
+
+            if info["unknown"]:
+                _alert(
+                    conn, "unknown_role", project, sku,
+                    "、".join(info["unknown"]),
+                    summary,
+                )
+
+            c = info["counts"]
+            if info["errors"]:
+                for err in info["errors"]:
                     _alert(
-                        conn, "unknown_role", project, sku,
-                        "、".join(unknown),
+                        conn, err, project, sku,
+                        f"白底图={c['whole']} 细节={c['detail']} 合计={c['total']} "
+                        f"模特={len(models)} 人脸={len(faces)}",
                         summary,
                     )
+                continue
 
-                c = counts(roles)
-                errors = check_counts(cfg, roles, len(models), len(faces))
-                if errors:
-                    for err in errors:
-                        _alert(
-                            conn, err, project, sku,
-                            f"白底图={c['whole']} 细节={c['detail']} 合计={c['total']} "
-                            f"模特={len(models)} 人脸={len(faces)}",
-                            summary,
-                        )
-                    continue
+            roles = info["roles"]
+            inputs = [Path(r.path) for r in roles] + models + faces
+            if any(now - p.stat().st_mtime < cfg.settle_seconds for p in inputs):
+                summary["skipped"] += 1
+                continue
 
-                inputs = [Path(r.path) for r in roles] + models + faces
-                if any(now - p.stat().st_mtime < cfg.settle_seconds for p in inputs):
+            for role in roles:
+                role.sha256 = db.get_or_create_hash(conn, role.path, "clothing")
+            model_hashes = {str(p): db.get_or_create_hash(conn, p, "model") for p in models}
+            ordered = sort_roles(roles)
+            clothing_paths = [r.path for r in ordered]
+            clothing_hashes = [r.sha256 for r in ordered]
+            clothing_roles = [r.as_dict() for r in ordered]
+
+            summary["skus"] += 1
+            for model in models:
+                model_hash = model_hashes[str(model)]
+                task_key = make_task_key(
+                    project, sku, group.task_type, face_hashes, model_hash,
+                    clothing_roles,
+                    generation_mode=cfg.generation_mode,
+                    prompt_version=cfg.prompt_version,
+                )
+                exists = conn.execute(
+                    "SELECT 1 FROM tasks WHERE task_key=?", (task_key,)
+                ).fetchone()
+                if exists:
                     summary["skipped"] += 1
                     continue
-
-                for role in roles:
-                    role.sha256 = db.get_or_create_hash(conn, role.path, "clothing")
-                model_hashes = {str(p): db.get_or_create_hash(conn, p, "model") for p in models}
-                ordered = sort_roles(roles)
-                clothing_paths = [r.path for r in ordered]
-                clothing_hashes = [r.sha256 for r in ordered]
-                clothing_roles = [r.as_dict() for r in ordered]
-
-                summary["skus"] += 1
-                for model in models:
-                    model_hash = model_hashes[str(model)]
-                    task_key = make_task_key(
-                        project, sku, task_type, face_hashes, model_hash,
-                        clothing_roles,
-                        generation_mode=cfg.generation_mode,
-                        prompt_version=cfg.prompt_version,
-                    )
-                    exists = conn.execute(
-                        "SELECT 1 FROM tasks WHERE task_key=?", (task_key,)
-                    ).fetchone()
-                    if exists:
-                        summary["skipped"] += 1
-                        continue
-                    db.insert_task(
-                        conn,
-                        task_key=task_key,
-                        project=project,
-                        sku=sku,
-                        model_path=str(model),
-                        model_hash=model_hash,
-                        face_path=str(faces[0]),
-                        face_hash=face_hashes[0],
-                        face_paths=[str(p) for p in faces],
-                        face_hashes=face_hashes,
-                        clothing_paths=clothing_paths,
-                        clothing_hashes=clothing_hashes,
-                        task_type=task_type,
-                        clothing_roles=clothing_roles,
-                        generation_mode=cfg.generation_mode,
-                        prompt_version=cfg.prompt_version,
-                    )
-                    summary["created"] += 1
-                    log.info(
-                        "新任务 %s/%s/%s/%s key=%s",
-                        project, task_type, sku, model.name, task_key,
-                    )
+                db.insert_task(
+                    conn,
+                    task_key=task_key,
+                    project=project,
+                    sku=sku,
+                    model_path=str(model),
+                    model_hash=model_hash,
+                    face_path=str(faces[0]),
+                    face_hash=face_hashes[0],
+                    face_paths=[str(p) for p in faces],
+                    face_hashes=face_hashes,
+                    clothing_paths=clothing_paths,
+                    clothing_hashes=clothing_hashes,
+                    task_type=group.task_type,
+                    clothing_roles=clothing_roles,
+                    generation_mode=cfg.generation_mode,
+                    prompt_version=cfg.prompt_version,
+                )
+                summary["created"] += 1
+                log.info(
+                    "新任务 %s/%s/%s/%s key=%s",
+                    project, group.task_type, sku, model.name, task_key,
+                )
 
     conn.commit()
     if summary["created"]:

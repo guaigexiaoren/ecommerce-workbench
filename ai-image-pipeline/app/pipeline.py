@@ -179,9 +179,11 @@ class Pipeline:
             if not row:
                 return None
             unfinished = conn.execute(
-                "SELECT id FROM api_calls WHERE task_id=? AND state='sent' AND finished_at IS NULL "
-                "ORDER BY id LIMIT 1",
-                (row["id"],),
+                "SELECT id FROM api_calls WHERE task_id=? AND ("
+                "(state='sent' AND finished_at IS NULL) OR "
+                "(state='unknown' AND created_at >= ?)"
+                ") ORDER BY id LIMIT 1",
+                (row["id"], row["updated_at"]),
             ).fetchone()
             if unfinished:
                 self._block_unfinished_call(conn, row, unfinished["id"])
@@ -279,7 +281,8 @@ class Pipeline:
         if status == REDO_QUEUED:
             resume = task["resume_stage"] or "generate"
             prompts = _json(task["prompt_json"], {})
-            if resume == "prompt" or not prompts.get("one_shot_prompt"):
+            if (resume == "prompt" or not prompts.get("one_shot_prompt")
+                    or not prompts.get("reference_plan")):
                 to = PROMPT_RUNNING
             elif resume == "qc" and task["final_path"]:
                 to = QC_RUNNING
@@ -306,10 +309,14 @@ class Pipeline:
             framing_note = face.get("model_framing_note", "")
             framing_confidence = face.get("model_framing_confidence", "low")
             needed = TOP if task["task_type"] == TOP else BOTTOM if task["task_type"] == BOTTOM else ""
-            if (needed and framing_confidence in ("high", "medium")
-                    and needed not in visible_parts(framing)):
-                self._review_framing_mismatch(conn, task, face, needed)
-                return
+            trusted_framing = framing_confidence in ("high", "medium")
+            if needed and needed not in visible_parts(framing):
+                if trusted_framing:
+                    self._review_framing_mismatch(conn, task, face, needed)
+                    return
+                # 构图置信度低时按未判定处理，避免过滤掉目标部位参考图
+                framing = ""
+                framing_note = ""
             prompts, analysis = generate_prompts(
                 conn, self.cfg, task,
                 generation_face=None if skip_face else face["path"],
@@ -451,9 +458,15 @@ def scanner_loop(cfg: Config, stop: threading.Event,
 
 
 def recover_inflight(conn, cfg: Config) -> None:
-    """进程重启后：在途付费请求标 unknown；已成功但没落盘的生成结果尽量找回。"""
+    """进程重启后：超时未完成的付费请求标 unknown；已成功但没落盘的生成结果尽量找回。"""
+    cutoff = (
+        datetime.now(timezone.utc)
+        - timedelta(seconds=cfg.request_timeout_seconds + 120)
+    ).isoformat(timespec="seconds")
     rows = conn.execute(
-        "SELECT id, task_id FROM api_calls WHERE state='sent' AND finished_at IS NULL"
+        "SELECT id, task_id FROM api_calls "
+        "WHERE state='sent' AND finished_at IS NULL AND sent_at <= ?",
+        (cutoff,),
     ).fetchall()
     for row in rows:
         conn.execute(
@@ -477,6 +490,29 @@ def recover_inflight(conn, cfg: Config) -> None:
                 )
             except ValueError:
                 pass
+
+    # 付费结果已记 unknown，但任务仍停在运行态：重启后不要自动重发
+    placeholders = ",".join("?" for _ in RUNNING_STATUSES)
+    unknown_tasks = conn.execute(
+        f"SELECT DISTINCT t.* FROM tasks t JOIN api_calls c ON c.task_id=t.id "
+        f"WHERE t.status IN ({placeholders}) AND c.state='unknown' "
+        f"AND c.created_at >= t.updated_at",
+        tuple(RUNNING_STATUSES),
+    ).fetchall()
+    for task in unknown_tasks:
+        try:
+            moved = transition(
+                conn, task["id"], task["status"], UNKNOWN_BILLING, task["version"],
+                last_error="付费结果不明，任务仍停留在运行态", next_run_at=None,
+            )
+            if moved:
+                db.add_alert(
+                    conn, "unknown_billing",
+                    project=task["project"], sku=task["sku"], task_id=task["id"],
+                    detail="付费结果不明，任务仍停留在运行态",
+                )
+        except ValueError:
+            pass
 
     recovered = conn.execute(
         """SELECT c.task_id AS task_id, c.attempt AS attempt,

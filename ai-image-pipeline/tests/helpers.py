@@ -67,14 +67,14 @@ def build_role_tree(
     for i in range(1, face_count + 1):
         write_png(project / "人脸图" / f"{i:02d}.png", 80, 80, (230, 200, 180))
 
-    sku_dir = project / task_type / sku
-    clothing = sku_dir / "衣服图"
+    sku_dir = project / sku
+    part = sku_dir / "衣服图" / task_type
     for i in range(1, whole + 1):
-        write_png(clothing / "白底图" / f"{i:02d}.png", 120, 160, (40, 80, 160))
+        write_png(part / "白底图" / f"{i:02d}.png", 120, 160, (40, 80, 160))
     roles = ["领口", "袖口", "口袋", "拉链", "图案", "面料"]
     for i in range(details):
         role = roles[i % len(roles)]
-        write_png(clothing / "细节" / role / f"{i:02d}.png", 120, 120, (50, 90, 170))
+        write_png(part / "细节" / role / f"{i:02d}.png", 120, 120, (50, 90, 170))
     for i in range(1, model_count + 1):
         write_png(sku_dir / "模特图" / f"{i:02d}.png", 64, 64, (170 + i * 10, 180, 180))
     return project
@@ -85,7 +85,7 @@ def build_set_tree(root: Path, sku: str = "货号1", model_count: int = 1, face_
     project = root / "项目A"
     for i in range(1, face_count + 1):
         write_png(project / "人脸图" / f"{i:02d}.png", 80, 80, (230, 200, 180))
-    sku_dir = project / SET / sku
+    sku_dir = project / sku
     for part in (TOP, BOTTOM):
         base = sku_dir / "衣服图" / part
         for i in range(1, 3):

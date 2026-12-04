@@ -1,8 +1,8 @@
-#!/usr/bin/env python3.11
+#!/usr/bin/env python3.12
 """本地假 88API，用于零费用端到端测试。
 
 用法：
-  python3.11 scripts/mock_api.py --port 8899 --mode normal
+  python3.12 scripts/mock_api.py --port 8899 --mode normal
 模式：
   normal   正常返回（提示词 JSON / 质检 JSON / 一张 64x64 PNG）
   fail500  所有 POST 返回 500（模拟结果不明的服务端错误）

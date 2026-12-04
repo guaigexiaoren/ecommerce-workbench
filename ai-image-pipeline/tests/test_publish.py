@@ -14,7 +14,7 @@ class PublishTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             base = Path(td)
             root = base / "素材"
-            model = root / "项目A" / "上装" / "货号1" / "模特图" / "01.png"
+            model = root / "项目A" / "货号1" / "模特图" / "01.png"
             write_png(model)
             cfg = make_cfg(base, root)
             db.init_db(cfg)
@@ -37,7 +37,7 @@ class PublishTest(unittest.TestCase):
 
                 out = publish(cfg, task)
                 self.assertIsNotNone(out)
-                self.assertEqual(out.parent, root / "项目A" / "上装" / "货号1" / "AI成品" / "成功对比图")
+                self.assertEqual(out.parent, root / "项目A" / "货号1" / "AI成品" / "成功对比图")
                 self.assertEqual(out.name, "01_AI.png")
 
                 sidecar = cfg.run_dir / "published" / "项目A" / "上装" / "货号1" / "01_AI.json"
@@ -53,7 +53,7 @@ class PublishTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             base = Path(td)
             root = base / "素材"
-            model = root / "项目A" / "上装" / "货号1" / "模特图" / "01.png"
+            model = root / "项目A" / "货号1" / "模特图" / "01.png"
             write_png(model)
             cfg = make_cfg(base, root)
             db.init_db(cfg)

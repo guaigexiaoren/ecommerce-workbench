@@ -65,6 +65,17 @@ class FaceSelectTest(unittest.TestCase):
             self.assertEqual(result["model_framing_note"], "只有下装")
             self.assertEqual(result["model_framing_confidence"], "high")
 
+    def test_missing_framing_confidence_is_low(self):
+        with tempfile.TemporaryDirectory() as td:
+            text = json.dumps({
+                "face_visible": False, "model_face_view": "遮挡",
+                "best_face_index": 2, "confidence": "high",
+                "model_framing": "lower_body",
+                "reason": "只有下装",
+            }, ensure_ascii=False)
+            result, _ = self._run(td, text)
+            self.assertEqual(result["model_framing_confidence"], "low")
+
     def test_invalid_framing_defaults_unknown(self):
         with tempfile.TemporaryDirectory() as td:
             text = json.dumps({
