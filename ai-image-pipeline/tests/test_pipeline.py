@@ -1,3 +1,4 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -91,6 +92,44 @@ class PipelineRecoveryTest(unittest.TestCase):
                 self.assertIsNotNone(claimed)
                 self.assertEqual(claimed["id"], second["id"])
                 self.assertNotEqual(claimed["id"], first["id"])
+            finally:
+                conn.close()
+
+    def test_framing_mismatch_blocks_before_generation(self):
+        with tempfile.TemporaryDirectory() as td:
+            cfg = make_cfg(Path(td))
+            db.init_db(cfg)
+            conn = db.connect(cfg)
+            try:
+                task = insert_task(conn)
+                transition(conn, task["id"], PENDING, PROMPT_RUNNING, task["version"])
+                conn.commit()
+                task = conn.execute("SELECT * FROM tasks WHERE id=?", (task["id"],)).fetchone()
+                face = {
+                    "visible": False, "swappable": False, "path": "/x/face.png",
+                    "view": "", "confidence": "high",
+                    "model_framing": "lower_body",
+                    "model_framing_note": "只有下装和腿部",
+                    "model_framing_confidence": "high",
+                    "reason": "只有下装", "warning": "", "result": None,
+                }
+                pipeline = Pipeline(cfg)
+                with patch("app.pipeline.select_generation_face", return_value=face), \
+                        patch("app.pipeline.generate_prompts") as gen, \
+                        patch("app.pipeline.run_generate") as run:
+                    pipeline.process(conn, task)
+
+                gen.assert_not_called()
+                run.assert_not_called()
+                final = conn.execute("SELECT * FROM tasks WHERE id=?", (task["id"],)).fetchone()
+                self.assertEqual(final["status"], NEEDS_REVIEW)
+                prompts = json.loads(final["prompt_json"])
+                self.assertTrue(prompts["framing_mismatch"])
+                self.assertEqual(prompts["model_framing"], "lower_body")
+                alerts = conn.execute(
+                    "SELECT * FROM alerts WHERE kind='framing_mismatch'"
+                ).fetchall()
+                self.assertEqual(len(alerts), 1)
             finally:
                 conn.close()
 

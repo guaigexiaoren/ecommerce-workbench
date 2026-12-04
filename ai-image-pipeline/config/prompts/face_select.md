@@ -13,6 +13,13 @@
    - true：脸正面或不超过45度，眼睛、鼻子、嘴唇完整可辨，没有大面积遮挡（帽子不遮眉毛和眼睛、头发不遮半张脸、没有手机/手/口罩/墨镜挡脸）。
    - false：脸被手机/手/帽子/头发/口罩/墨镜大面积遮挡，或只有侧后脑勺、过度低头/抬头、五官不完整、脸太小无法辨认。
    - 不适合换脸时仍选出最接近的人脸供参考，但系统会只换衣服、不换脸。
+5. 判断图1 的构图/裁切，只依据图1 实际画面，不要根据衣服参考图、上身效果图或人脸图推测画框外有什么：
+   - full_body：头顶到脚/鞋基本完整可见。
+   - three_quarter：头顶到膝、小腿或大腿，脚/鞋未完整入画。
+   - upper_body：头顶到腰/臀，腰以下未入画。
+   - lower_body：只有下装/腿部，头和上装不在画面内。
+   - unknown：无法判断、非人像或特殊裁切。
+   如果脸可见，就不能判 lower_body；lower_body 必须看不到头和上装。
 
 只输出 JSON，不要解释，不要 Markdown：
 
@@ -22,6 +29,9 @@
   "model_face_view": "正面|左侧45|左侧|右侧45|右侧|低头|抬头|背面|遮挡",
   "best_face_index": 2,
   "confidence": "high|medium|low",
+  "model_framing": "full_body|three_quarter|upper_body|lower_body|unknown",
+  "model_framing_note": "一句话说明图1 的上下边界，例如：头顶到膝盖，脚未入画",
+  "model_framing_confidence": "high|medium|low",
   "reason": "一句话说明"
 }
 

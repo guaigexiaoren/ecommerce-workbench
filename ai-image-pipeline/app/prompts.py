@@ -7,7 +7,10 @@ from pathlib import Path
 
 from . import api88
 from .config import Config
-from .oneshot import build_one_shot_prompt, build_reference_plan, role_label, task_roles
+from .oneshot import (
+    build_one_shot_prompt, build_reference_plan, normalize_framing,
+    role_label, task_roles,
+)
 from .roles import BOTTOM, TOP, WHOLE_EFFECT_DIR, balance_details, overall_rank
 from .util import prepare_image, to_data_uri
 
@@ -122,6 +125,8 @@ def generate_prompts(
     generation_face: str | None = None,
     face_view: str | None = None,
     skip_face: bool = False,
+    model_framing: str = "",
+    model_framing_note: str = "",
 ) -> tuple[dict, api88.ApiResult | None]:
     """分析服装（版型/面料/长度/细节），拼一次生成提示词。"""
     analysis = template_analysis()
@@ -153,13 +158,20 @@ def generate_prompts(
         else:
             log.warning("服装分析模型调用失败(%s)，使用空模板", result.state)
 
-    plan = build_reference_plan(cfg, task, generation_face, face_view, skip_face=skip_face)
+    framing = normalize_framing(model_framing)
+    plan = build_reference_plan(
+        cfg, task, generation_face, face_view, skip_face=skip_face,
+        model_framing=framing, model_framing_note=model_framing_note,
+    )
     prompt = build_one_shot_prompt(task, plan, analysis, face_view, skip_face=skip_face) if plan else ""
     payload = {
         "one_shot_prompt": prompt,
         "garment_keywords": analysis.get("garment_keywords", {}),
         "length_hint": analysis.get("length_hint", {}),
         "reference_plan": plan,
+        "model_framing": framing,
+        "model_framing_note": model_framing_note,
+        "framing_mismatch": False,
         "generation_face": (
             "" if skip_face else
             (plan[1]["path"] if len(plan) > 1 and plan[1].get("kind") == "face" else "")

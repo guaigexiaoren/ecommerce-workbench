@@ -118,9 +118,20 @@ class Handler(BaseHTTPRequestHandler):
         if "[TASK:FACE_SELECT]" in text:
             if MODE == "promptfail":
                 return self._text_response("这不是 JSON")
+            if MODE == "lowerbody":
+                return self._text_response(json.dumps({
+                    "face_visible": False, "face_swappable": False,
+                    "model_face_view": "遮挡", "best_face_index": 2,
+                    "confidence": "high", "model_framing": "lower_body",
+                    "model_framing_note": "只有下装和腿部，头和上装不在画面",
+                    "model_framing_confidence": "high", "reason": "mock lower body",
+                }, ensure_ascii=False))
             return self._text_response(json.dumps({
                 "face_visible": True, "model_face_view": "正面",
-                "best_face_index": 2, "confidence": "high", "reason": "mock",
+                "best_face_index": 2, "confidence": "high",
+                "model_framing": "full_body",
+                "model_framing_note": "头顶到脚完整入画",
+                "model_framing_confidence": "high", "reason": "mock",
             }, ensure_ascii=False))
 
         if "[TASK:GARMENT_ANALYZE]" in text:
@@ -141,7 +152,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, default=8899)
     parser.add_argument("--mode", default="normal",
-                        choices=["normal", "fail500", "empty", "timeout", "qcfail", "promptfail"])
+                        choices=["normal", "fail500", "empty", "timeout", "qcfail", "promptfail", "lowerbody"])
     args = parser.parse_args()
     MODE = args.mode
     server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
