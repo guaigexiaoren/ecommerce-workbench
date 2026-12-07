@@ -1,7 +1,7 @@
 {
   "root": "素材",
   "base_url": "https://api.88api.ai/v1",
-  "fallback_base_url": "https://88api.ai/v1",
+  "fallback_base_url": "https://api.88api.net/v1",
   "image_model": "gemini-3-pro-image",
   "image_resolution": "2K",
   "llm_model": "gemini-3.8-flash",
