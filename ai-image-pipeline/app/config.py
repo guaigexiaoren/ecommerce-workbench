@@ -41,6 +41,7 @@ class Config:
     api_key: str
     auto_publish: bool = False
     prompt_version: str = "one_shot_v1"
+    watermark_model: str = "gemini-3.1-flash-image"
     daily_paid_call_limit: int = 0
     max_one_shot_refs: int = 14
     max_writer_refs: int = 9
@@ -97,7 +98,7 @@ def load_config(path: str | os.PathLike | None = None) -> Config:
         artifacts_dir=run_dir / "artifacts",
         cache_dir=run_dir / "cache" / "prepared",
         logs_dir=run_dir / "logs",
-        base_url=str(raw.get("base_url", "https://api.88api.ai/v1")).rstrip("/"),
+        base_url=str(raw.get("base_url", "https://api.88api.net/v1")).rstrip("/"),
         fallback_base_url=str(raw.get("fallback_base_url", "https://api.88api.net/v1")).rstrip("/"),
         image_model=str(raw.get("image_model", "gemini-3-pro-image")),
         image_resolution=str(raw.get("image_resolution", "2K")).upper(),
@@ -119,6 +120,10 @@ def load_config(path: str | os.PathLike | None = None) -> Config:
         api_key=os.environ.get("API88_KEY", "").strip(),
         auto_publish=bool(raw.get("auto_publish", False)),
         prompt_version=str(raw.get("prompt_version", "one_shot_v1")),
+        watermark_model=(
+            str(raw.get("watermark_model", "gemini-3.1-flash-image")).strip()
+            or "gemini-3.1-flash-image"
+        ),
         daily_paid_call_limit=max(0, int(raw.get("daily_paid_call_limit", 0))),
         max_one_shot_refs=max(1, int(raw.get("max_one_shot_refs", 14))),
         max_writer_refs=max(1, int(raw.get("max_writer_refs", 9))),

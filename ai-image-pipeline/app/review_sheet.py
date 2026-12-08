@@ -14,7 +14,7 @@ from .util import atomic_write
 
 log = logging.getLogger(__name__)
 
-CANVAS = (1800, 1500)
+CANVAS = (1800, 1560)
 PANEL_W, PANEL_H = 850, 560
 SLOTS = {
     "face": (30, 100),
@@ -51,9 +51,28 @@ def _json(value, default):
 
 
 def _font(size: int, bold: bool = False):
-    names = ("msyhbd.ttc", "msyh.ttc", "simhei.ttf") if bold else ("msyh.ttc", "simhei.ttf")
+    # 先 macOS 再 Windows：两套字体路径都试，找不到才回退默认字体。
+    if bold:
+        names = [
+            "/System/Library/Fonts/STHeiti Medium.ttc",
+            "/System/Library/Fonts/Hiragino Sans GB.ttc",
+            "/System/Library/Fonts/STHeiti Light.ttc",
+            "/Library/Fonts/Arial Unicode.ttf",
+            "C:/Windows/Fonts/msyhbd.ttc",
+            "C:/Windows/Fonts/msyh.ttc",
+            "C:/Windows/Fonts/simhei.ttf",
+        ]
+    else:
+        names = [
+            "/System/Library/Fonts/STHeiti Light.ttc",
+            "/System/Library/Fonts/Hiragino Sans GB.ttc",
+            "/System/Library/Fonts/STHeiti Medium.ttc",
+            "/Library/Fonts/Arial Unicode.ttf",
+            "C:/Windows/Fonts/msyh.ttc",
+            "C:/Windows/Fonts/simhei.ttf",
+        ]
     for name in names:
-        path = Path("C:/Windows/Fonts") / name
+        path = Path(name)
         if path.exists():
             try:
                 return ImageFont.truetype(str(path), size)
@@ -190,23 +209,24 @@ def _draw_panel(
     missing_color: tuple[int, int, int] = COLOR_MISSING,
 ) -> None:
     x, y = SLOTS[slot]
-    draw.text((x, y), label, font=_font(20, bold=True), fill=(30, 30, 30))
-    area = (x, y + 42, PANEL_W, PANEL_H - 42)
+    label_h = 48
+    draw.text((x, y), label, font=_font(26, bold=True), fill=(30, 30, 30))
+    area = (x, y + label_h, PANEL_W, PANEL_H - label_h)
     if not images or not any(path and Path(path).exists() for path, _ in images):
         draw.text(
-            (x + PANEL_W // 2, y + 42 + (PANEL_H - 42) // 2),
-            missing_text, font=_font(22, bold=True), fill=missing_color, anchor="mm",
+            (x + PANEL_W // 2, y + label_h + (PANEL_H - label_h) // 2),
+            missing_text, font=_font(26, bold=True), fill=missing_color, anchor="mm",
         )
     elif len(images) == 1:
         _paste_fit(canvas, images[0][0], area)
     else:
         half = PANEL_W // 2
         for idx, (path, _) in enumerate(images[:2]):
-            _paste_fit(canvas, path, (x + idx * half, y + 42, half, PANEL_H - 42))
+            _paste_fit(canvas, path, (x + idx * half, y + label_h, half, PANEL_H - label_h))
 
-    draw.rectangle((x, y + 42, x + PANEL_W, y + PANEL_H), outline=border, width=border_width)
+    draw.rectangle((x, y + label_h, x + PANEL_W, y + PANEL_H), outline=border, width=border_width)
     if banner:
-        font = _font(26, bold=True)
+        font = _font(30, bold=True)
         tw = draw.textlength(banner, font=font)
         draw.text((x + PANEL_W - tw - 12, y + 6), banner, font=font, fill=banner_color)
 
@@ -243,8 +263,14 @@ def build_sheet(task, out_path: str | Path) -> Path:
 
     canvas = Image.new("RGB", CANVAS, "white")
     draw = ImageDraw.Draw(canvas)
-    title = f"{task['project']} / {task['sku']} / {Path(task['model_path']).name}"
-    draw.text((30, 20), title, font=_font(26, bold=True), fill=(20, 20, 20))
+    model_name = Path(task["model_path"]).name
+    base_no = Path(model_name).stem.split("__")[0]
+    face_stem = ""
+    gen = str(prompts.get("generation_face") or task["face_path"] or "")
+    if gen:
+        face_stem = Path(gen).stem
+    title = _clip(f"{task['sku']} / 底图 {base_no} / {face_stem or model_name}", 72)
+    draw.text((30, 16), title, font=_font(34, bold=True), fill=(20, 20, 20))
 
     _draw_panel(
         draw, canvas, "face", face_label, face_images,
@@ -257,7 +283,7 @@ def build_sheet(task, out_path: str | Path) -> Path:
     )
     _draw_panel(
         draw, canvas, "model",
-        f"模特图 {Path(task['model_path']).name}",
+        f"模特底图 {base_no}.jpg",
         [(Path(task["model_path"]), "")], missing_text="MISSING",
     )
 
@@ -278,8 +304,8 @@ def build_sheet(task, out_path: str | Path) -> Path:
 
     y = QC_TOP + 8
     for line in lines:
-        draw.text((QC_LEFT, y), line, font=_font(20), fill=color)
-        y += 32
+        draw.text((QC_LEFT, y), line, font=_font(24), fill=color)
+        y += 36
 
     out = Path(out_path)
     buf = io.BytesIO()

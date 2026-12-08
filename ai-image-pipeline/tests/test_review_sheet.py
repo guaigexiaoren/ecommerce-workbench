@@ -66,7 +66,7 @@ class ReviewSheetTest(unittest.TestCase):
             self.assertTrue(out.exists())
             from PIL import Image
             with Image.open(out) as img:
-                self.assertEqual(img.size, (1800, 1500))
+                self.assertEqual(img.size, (1800, 1560))
                 self.assertEqual(img.getpixel((921, 800)), (190, 190, 190))
 
     def test_jpg_output(self):
@@ -77,7 +77,7 @@ class ReviewSheetTest(unittest.TestCase):
             from PIL import Image
             with Image.open(out) as img:
                 self.assertEqual(img.format, "JPEG")
-                self.assertEqual(img.size, (1800, 1500))
+                self.assertEqual(img.size, (1800, 1560))
 
     def test_fail_sheet_red_border(self):
         with tempfile.TemporaryDirectory() as td:
