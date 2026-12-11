@@ -27,7 +27,7 @@ from finalize_with_inswapper import (  # noqa: E402
 )
 
 
-def _project_faces(cfg, project: str) -> list[Path]:
+def project_faces(cfg, project: str) -> list[Path]:
     name = cfg.face_name or project
     candidates = []
     if cfg.fixed_library:
@@ -44,6 +44,62 @@ def _project_faces(cfg, project: str) -> list[Path]:
             if faces:
                 return faces
     return []
+
+
+def resolve_face(cfg, project: str, face: Path | None = None) -> Path | None:
+    if face is not None:
+        return Path(face)
+    faces = project_faces(cfg, project)
+    if not faces:
+        return None
+    return Path(front_face([str(p) for p in faces]))
+
+
+def swap_image(
+    app, swapper, image: Path, face: Path, out: Path, sharpen: str = "off",
+) -> dict:
+    """执行一次本地换脸并返回结果字典；不抛异常给调用方。"""
+    if not image.is_file():
+        return {"status": "failed", "error": f"输入图不存在: {image}"}
+    if not face.is_file():
+        return {"status": "failed", "error": f"人脸图不存在: {face}"}
+
+    src_img = load_bgr(image)
+    if src_img is None:
+        return {"status": "failed", "error": f"输入图无法读取: {image}"}
+    ref_img = load_bgr(face)
+    if ref_img is None:
+        return {"status": "failed", "error": f"人脸图无法读取: {face}"}
+
+    src_face = pick_face(faces_any(app, src_img))
+    if src_face is None:
+        return {"status": "failed", "error": "成品里没有检测到人脸"}
+    ref_face = pick_face(faces_any(app, ref_img))
+    if ref_face is None:
+        return {"status": "failed", "error": "参考人脸图里没有检测到人脸"}
+
+    out_img = swapper.get(src_img, src_face, ref_face, paste_back=True)
+    out_img = sharpen_face(out_img, src_face, sharpen)
+
+    ok, buf = cv2.imencode(
+        ".jpg", out_img, [int(cv2.IMWRITE_JPEG_QUALITY), 95],
+    )
+    if not ok:
+        return {"status": "failed", "error": f"输出编码失败: {out}"}
+    # cv2.imwrite 在 macOS 对中文路径不稳定，改用原子写字节。
+    atomic_write(out, buf.tobytes())
+
+    ref_emb, _ = embed(app, face)
+    out_emb, _ = embed(app, out)
+    sim_target = None
+    if ref_emb is not None and out_emb is not None:
+        sim_target = round(float(ref_emb @ out_emb), 4)
+
+    status = "pass" if (sim_target is not None and sim_target >= 0.45) else "manual"
+    return {
+        "status": status, "output": str(out), "face": str(face),
+        "source": str(image), "sim_target": sim_target,
+    }
 
 
 def _fail(error: str) -> int:
@@ -69,12 +125,9 @@ def main() -> int:
     if not image.is_file():
         return _fail(f"输入图不存在: {image}")
 
-    face = args.face
+    face = resolve_face(cfg, args.project, args.face)
     if face is None:
-        faces = _project_faces(cfg, args.project)
-        if not faces:
-            return _fail(f"找不到项目人脸: project={args.project or '-'}")
-        face = Path(front_face([str(p) for p in faces]))
+        return _fail(f"找不到项目人脸: project={args.project or '-'}")
     if not face.is_file():
         return _fail(f"人脸图不存在: {face}")
 
@@ -85,47 +138,12 @@ def main() -> int:
             "请确认 ~/.insightface/models/inswapper_128.onnx"
         )
 
-    src_img = load_bgr(image)
-    if src_img is None:
-        return _fail(f"输入图无法读取: {image}")
-    ref_img = load_bgr(face)
-    if ref_img is None:
-        return _fail(f"人脸图无法读取: {face}")
-
     app = FaceAnalysis(name="buffalo_l", providers=["CPUExecutionProvider"])
     app.prepare(ctx_id=-1, det_size=(1024, 1024))
-    src_face = pick_face(faces_any(app, src_img))
-    if src_face is None:
-        return _fail("成品里没有检测到人脸")
-    ref_face = pick_face(faces_any(app, ref_img))
-    if ref_face is None:
-        return _fail("参考人脸图里没有检测到人脸")
-
     swapper = get_model(str(model_path), providers=["CPUExecutionProvider"])
-    out_img = swapper.get(src_img, src_face, ref_face, paste_back=True)
-    out_img = sharpen_face(out_img, src_face, args.sharpen)
-
-    out = args.out
-    ok, buf = cv2.imencode(
-        ".jpg", out_img, [int(cv2.IMWRITE_JPEG_QUALITY), 95],
-    )
-    if not ok:
-        return _fail(f"输出编码失败: {out}")
-    # cv2.imwrite 在 macOS 对中文路径不稳定，改用原子写字节。
-    atomic_write(out, buf.tobytes())
-
-    ref_emb, _ = embed(app, face)
-    out_emb, _ = embed(app, out)
-    sim_target = None
-    if ref_emb is not None and out_emb is not None:
-        sim_target = round(float(ref_emb @ out_emb), 4)
-
-    status = "pass" if (sim_target is not None and sim_target >= 0.45) else "manual"
-    print(json.dumps({
-        "status": status, "output": str(out), "face": str(face),
-        "source": str(image), "sim_target": sim_target,
-    }, ensure_ascii=False))
-    return 0 if status == "pass" else 1
+    result = swap_image(app, swapper, image, face, args.out, args.sharpen)
+    print(json.dumps(result, ensure_ascii=False))
+    return 0 if result.get("status") == "pass" else 1
 
 
 if __name__ == "__main__":

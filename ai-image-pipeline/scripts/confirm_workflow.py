@@ -46,6 +46,7 @@ WATERMARK_PROMPT = (
 )
 DETAIL_TEMPLATE = PSD_ROOT / "详情页" / "浪清详情页(模板).psd"
 DETAIL_TEMPLATE_OVERRIDE: Path | None = None
+WORK_ROOT = Path("run") / "confirm_work"
 DETAIL_HIDE = [
     "首屏1",
     "白底1", "白底2", "白底3", "白底4", "白底5", "白底6",
@@ -139,67 +140,42 @@ def _last_json(text: str):
 
 
 def run_image_edit(config: Path, source: Path, out: Path, primary: str,
-                   prompt: str, stage: str, models=None) -> dict:
-    if models is None:
-        models = []
-        for model in ("gemini-3.1-flash-image", primary, "gemini-3-pro-image"):
-            if model and model not in models:
-                models.append(model)
-    attempts = []
-    for model in models:
-        cmd = [
-            sys.executable, str(ROOT / "scripts" / "remove_watermark.py"),
-            "--config", str(config), "--task", "0",
-            "--source", str(source), "--out", str(out),
-            "--model", model, "--prompt", prompt, "--stage", stage,
-            "--timeout", "360",
-        ]
-        try:
-            proc = _run(cmd, timeout=420)
-        except subprocess.TimeoutExpired:
-            attempts.append({"model": model, "ok": False, "state": "timeout",
-                             "http_status": None, "error": "subprocess timeout"})
-            break
-        info = _last_json(proc.stdout)
-        ok = proc.returncode == 0 and out.is_file()
-        attempts.append({
-            "model": model, "ok": ok, "state": info.get("state"),
+                   prompt: str, stage: str) -> dict:
+    """单次图片编辑；重试和切模型统一交给 paid_chat。"""
+    cmd = [
+        sys.executable, str(ROOT / "scripts" / "remove_watermark.py"),
+        "--config", str(config), "--task", "0",
+        "--source", str(source), "--out", str(out),
+        "--model", primary, "--prompt", prompt, "--stage", stage,
+        "--timeout", "360",
+    ]
+    try:
+        proc = _run(cmd, timeout=420)
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "attempts": [{
+            "model": primary, "ok": False, "state": "timeout",
+            "http_status": None, "error": "subprocess timeout",
+        }], "stdout": "", "stderr": ""}
+    info = _last_json(proc.stdout)
+    ok = proc.returncode == 0 and out.is_file()
+    return {
+        "ok": ok, "model": primary,
+        "attempts": [{
+            "model": primary, "ok": ok, "state": info.get("state"),
             "http_status": info.get("http_status"),
             "error": (info.get("error") or "")[-500:],
-        })
-        if ok:
-            return {"ok": True, "model": model, "attempts": attempts,
-                    "stdout": proc.stdout[-2000:], "stderr": proc.stderr[-2000:]}
-        # 内容安全拦截属于已确认失败，可换模型；unknown 不自动重试。
-        if info.get("state") != "failed_known":
-            break
-    return {"ok": False, "attempts": attempts,
-            "stdout": proc.stdout[-2000:], "stderr": proc.stderr[-2000:]}
+        }],
+        "stdout": proc.stdout[-2000:], "stderr": proc.stderr[-2000:],
+    }
 
 
 def run_watermark(config: Path, source: Path, out: Path, primary: str) -> dict:
     return run_image_edit(config, source, out, primary, WATERMARK_PROMPT, "watermark_remove")
 
 
-def run_swap(config: Path, sku: str, stem: str, source: Path, out: Path,
-             project: str = "") -> dict:
-    """本地 inswapper_128 单张换脸，不产生图片 API 费用。"""
-    cmd = [
-        sys.executable, str(ROOT / "scripts" / "swap_one.py"),
-        "--config", str(config), "--stem", stem, "--sku", sku,
-        "--project", project,
-        "--image", str(source), "--out", str(out),
-    ]
-    proc = _run(cmd)
-    data = _last_json(proc.stdout)
-    return {"ok": proc.returncode == 0 and data.get("status") == "pass",
-            "data": data, "stdout": proc.stdout[-2000:],
-            "stderr": proc.stderr[-2000:]}
-
-
 def _archive_source(src: Path, sku: str) -> None:
     """从 NAS 移除已处理/重复的源文件，本地留一份，不写 NAS 子目录。"""
-    dst_dir = Path("run") / "confirm_work" / "deleted_originals" / sku
+    dst_dir = WORK_ROOT / "deleted_originals" / sku
     dst_dir.mkdir(parents=True, exist_ok=True)
     dst = dst_dir / src.name
     if dst.exists():
@@ -249,9 +225,14 @@ def _normalize_jpeg(src: Path, out: Path) -> Path:
     return out
 
 
-def _second_one(sku_dir: Path, path: Path, actions, config: Path, cfg,
-                force: bool) -> str:
-    second = sku_dir / "AI成品" / "需二次调整"
+def _second_project(sku_dir: Path, cfg) -> str:
+    try:
+        return sku_dir.resolve().relative_to(Path(cfg.root).resolve()).parts[0]
+    except (ValueError, IndexError):
+        return sku_dir.parent.name
+
+
+def _second_job(sku_dir: Path, path: Path, actions, cfg, force: bool):
     confirm = sku_dir / "AI成品" / "确认图"
     stem = path.name.rsplit(".", 1)[0].split("_AI", 1)[0]
     target_stem = f"{stem}_AI_已处理_{'_'.join(actions)}"
@@ -261,56 +242,112 @@ def _second_one(sku_dir: Path, path: Path, actions, config: Path, cfg,
     ]
     if existing and not force:
         _archive_source(path, sku_dir.name)
-        return "skip"
-    work = Path("run") / "confirm_work" / sku_dir.name
+        return {"status": "skip"}
+    work = WORK_ROOT / sku_dir.name
     work.mkdir(parents=True, exist_ok=True)
     (work / f"{path.stem}.json").unlink(missing_ok=True)
-    current = path
-    info = {"source": str(path), "actions": actions, "steps": []}
-    ok = True
+    return {
+        "sku_dir": sku_dir, "path": path, "actions": actions,
+        "stem": stem, "target_stem": target_stem, "confirm": confirm,
+        "work": work, "current": path, "ok": True, "project": _second_project(sku_dir, cfg),
+        "info": {"source": str(path), "actions": actions, "steps": []},
+    }
+
+
+def _run_second_watermark(job: dict, config: Path, cfg) -> None:
+    if "去水印" not in job["actions"]:
+        return
+    wm = job["work"] / f"{job['stem']}_wm.jpg"
+    step = run_watermark(config, job["current"], wm, cfg.watermark_model)
+    job["info"]["steps"].append({"action": "去水印", **step})
+    if not step["ok"]:
+        job["ok"] = False
+        return
+    job["current"] = _normalize_jpeg(
+        wm, job["work"] / f"{job['stem']}_wm_norm.jpg",
+    )
+
+
+def _run_second_swaps(jobs: list[dict], config: Path) -> None:
+    swap_jobs = [j for j in jobs if j["ok"] and "换人脸" in j["actions"]]
+    if not swap_jobs:
+        return
+    payload = {"jobs": []}
+    for idx, job in enumerate(swap_jobs):
+        face_dir = job["work"] / f"{job['stem']}_face"
+        face_dir.mkdir(parents=True, exist_ok=True)
+        job["swap_id"] = str(idx)
+        job["swap_out"] = face_dir / "face.jpg"
+        payload["jobs"].append({
+            "id": job["swap_id"], "image": str(job["current"]),
+            "out": str(job["swap_out"]), "project": job["project"],
+        })
+    # 文件名带 PID，避免两个项目/进程同时跑 second 时互相覆盖。
+    suffix = str(os.getpid())
+    jobs_path = WORK_ROOT / f"swap_jobs_{suffix}.json"
+    summary_path = WORK_ROOT / f"swap_summary_{suffix}.json"
+    _write_json(jobs_path, payload)
+    summary_path.unlink(missing_ok=True)
     try:
-        if "去水印" in actions:
-            wm = work / f"{stem}_wm.jpg"
-            step = run_watermark(config, current, wm, cfg.watermark_model)
-            info["steps"].append({"action": "去水印", **step})
-            if not step["ok"]:
-                ok = False
-            else:
-                current = _normalize_jpeg(wm, work / f"{stem}_wm_norm.jpg")
-        if ok and "换人脸" in actions:
-            face_dir = work / f"{stem}_face"
-            face_dir.mkdir(parents=True, exist_ok=True)
-            try:
-                project = sku_dir.resolve().relative_to(
-                    Path(cfg.root).resolve()
-                ).parts[0]
-            except (ValueError, IndexError):
-                project = sku_dir.parent.name
-            step = run_swap(
-                config, sku_dir.name, stem, current, face_dir / "face.jpg", project,
-            )
-            info["steps"].append({"action": "换人脸", **step})
-            if not step["ok"]:
-                ok = False
-            else:
-                current = face_dir / "face.jpg"
-    except Exception as exc:
-        ok = False
-        info["error"] = str(exc)
-    if ok:
-        target = confirm / f"{target_stem}{current.suffix.lower()}"
+        try:
+            proc = _run([
+                sys.executable, str(ROOT / "scripts" / "swap_batch.py"),
+                "--config", str(config), "--jobs", str(jobs_path),
+                "--summary", str(summary_path),
+            ])
+        except Exception as exc:  # noqa: BLE001
+            for job in swap_jobs:
+                job["ok"] = False
+                job["info"]["steps"].append({
+                    "action": "换人脸", "ok": False,
+                    "data": {"status": "failed", "error": str(exc)},
+                    "stdout": "", "stderr": "",
+                })
+            return
+        results: dict[str, dict] = {}
+        try:
+            data = json.loads(summary_path.read_text(encoding="utf-8"))
+            results = {str(x.get("id")): x for x in data.get("results", [])}
+        except (OSError, ValueError):
+            results = {}
+    finally:
+        jobs_path.unlink(missing_ok=True)
+        summary_path.unlink(missing_ok=True)
+    for job in swap_jobs:
+        result = results.get(job["swap_id"]) or {
+            "status": "failed", "error": "swap batch 没有返回结果",
+        }
+        step = {
+            "ok": result.get("status") == "pass",
+            "data": result,
+            "stdout": proc.stdout[-2000:],
+            "stderr": proc.stderr[-2000:],
+        }
+        job["info"]["steps"].append({"action": "换人脸", **step})
+        if step["ok"]:
+            job["current"] = job["swap_out"]
+        else:
+            job["ok"] = False
+
+
+def _finish_second_job(job: dict) -> str:
+    info = job["info"]
+    path = job["path"]
+    work = job["work"]
+    if job["ok"]:
+        target = job["confirm"] / f"{job['target_stem']}{job['current'].suffix.lower()}"
         target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(current, target)
+        shutil.copy2(job["current"], target)
         info.update(status="pass", output=str(target))
         _write_json(work / f"{path.stem}.json", info)
-        _archive_source(path, sku_dir.name)
-        print(f"{sku_dir.name}/{path.name}: pass -> {target.name}", flush=True)
+        _archive_source(path, job["sku_dir"].name)
+        print(f"{job['sku_dir'].name}/{path.name}: pass -> {target.name}", flush=True)
         return "ok"
     reason = _manual_reason(info)
     info.update(status="manual", reason=reason)
     _write_json(work / f"{path.stem}.json", info)
     renamed = _rename_manual(path, reason)
-    print(f"{sku_dir.name}/{path.name}: manual -> {renamed.name} ({reason})", flush=True)
+    print(f"{job['sku_dir'].name}/{path.name}: manual -> {renamed.name} ({reason})", flush=True)
     return "manual"
 
 
@@ -355,18 +392,33 @@ def second_adjust(source: Path, config: Path, skus, dry_run: bool,
                   f"{stem}_AI_已处理_{'_'.join(actions)}.jpg actions={actions}")
         print(json.dumps({"second": count}, ensure_ascii=False))
         return
-    if jobs:
+    states = []
+    for sku_dir, path, actions in jobs:
+        state = _second_job(sku_dir, path, actions, cfg, force)
+        if state.get("status") == "skip":
+            count["skip"] += 1
+        else:
+            states.append(state)
+
+    def watermark_worker(job: dict) -> None:
+        try:
+            _run_second_watermark(job, config, cfg)
+        except Exception as exc:  # noqa: BLE001
+            job["ok"] = False
+            job["info"]["error"] = str(exc)
+
+    if states:
         with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
-            futures = [
-                pool.submit(_second_one, sku_dir, path, actions, config, cfg, force)
-                for sku_dir, path, actions in jobs
-            ]
+            futures = [pool.submit(watermark_worker, job) for job in states]
             for future in as_completed(futures):
-                try:
-                    count[future.result()] += 1
-                except Exception as exc:
-                    print(f"worker error: {exc}", flush=True)
-                    count["manual"] += 1
+                future.result()
+        _run_second_swaps(states, config)
+        for job in states:
+            try:
+                count[_finish_second_job(job)] += 1
+            except Exception as exc:  # noqa: BLE001
+                print(f"second worker error: {exc}", flush=True)
+                count["manual"] += 1
     print(json.dumps({"second": count}, ensure_ascii=False))
 
 
@@ -383,12 +435,12 @@ def _psd_job(jsx_path: Path, params: dict, work: Path) -> Path:
 
 def ensure_bg(ratio: str, force: bool = False) -> Path:
     template_name, _ = RATIOS[ratio]
-    bg_dir = Path("run") / "confirm_work" / "psd_bg"
+    bg_dir = WORK_ROOT / "psd_bg"
     out = bg_dir / f"{ratio}.png"
     if out.is_file() and not force:
         return out
     bg_dir.mkdir(parents=True, exist_ok=True)
-    work = Path("run") / "confirm_work" / "psd_job" / ratio
+    work = WORK_ROOT / "psd_job" / ratio
     work.mkdir(parents=True, exist_ok=True)
     job = _psd_job(ROOT / "scripts" / "psd_bg.jsx", {
         "template": str(RATIO_PSD_ROOT / template_name), "layer": "1 (1)",
@@ -486,7 +538,7 @@ def _prune_ratio_variants(out_dir: Path, chosen: dict, sku: str, ratio: str):
     for p in out_dir.glob("*.jpg"):
         stem = p.name.split("_AI", 1)[0]
         if stem not in chosen or p.stem != Path(chosen[stem]).stem:
-            dst_dir = Path("run") / "confirm_work" / "ratio_obsolete" / sku / ratio
+            dst_dir = WORK_ROOT / "ratio_obsolete" / sku / ratio
             dst_dir.mkdir(parents=True, exist_ok=True)
             dst = dst_dir / p.name
             if dst.exists():
@@ -709,7 +761,7 @@ def detail(source: Path, skus, dry_run: bool, force: bool,
                 break
         else:
             print(f"提示: 未找到项目详情页模板，使用 {DETAIL_TEMPLATE}", flush=True)
-    work_root = Path("run") / "confirm_work"
+    work_root = WORK_ROOT
     bg_path = None if dry_run else ensure_detail_bg(work_root, force)
     for sku_dir in sorted(source.iterdir()):
         if not sku_dir.is_dir() or (skus and sku_dir.name not in skus):
@@ -833,7 +885,7 @@ def detail(source: Path, skus, dry_run: bool, force: bool,
 
 
 def main() -> int:
-    global DETAIL_TEMPLATE, DETAIL_TEMPLATE_OVERRIDE
+    global DETAIL_TEMPLATE, DETAIL_TEMPLATE_OVERRIDE, WORK_ROOT
     parser = argparse.ArgumentParser()
     parser.add_argument("--source", required=True)
     parser.add_argument("--config", default="", help="换衣/去水印阶段需要；详情页/比例阶段不需要")
@@ -858,6 +910,8 @@ def main() -> int:
         DETAIL_TEMPLATE = Path(args.detail_template).expanduser().resolve()
         DETAIL_TEMPLATE_OVERRIDE = DETAIL_TEMPLATE
     source = Path(args.source)
+    project_name = args.project or _project_name(source)
+    WORK_ROOT = Path("run") / "confirm_work" / (project_name or "default")
     skus = None if args.skus.strip().lower() == "all" else {s.strip() for s in args.skus.split(",")}
     if args.stage in ("watermark-audit", "all"):
         if not args.config:
