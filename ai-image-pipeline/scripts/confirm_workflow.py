@@ -118,7 +118,7 @@ def parse_second(name: str):
     stem, rest = base.split("_AI", 1)
     rest = rest.lstrip("_")
     tokens = [x for x in rest.split("_") if x]
-    actions = [x for x in ("去水印",) if x in tokens]
+    actions = [x for x in ("去水印", "换人脸") if x in tokens]
     return stem, actions, rest
 
 
@@ -181,6 +181,22 @@ def run_watermark(config: Path, source: Path, out: Path, primary: str) -> dict:
     return run_image_edit(config, source, out, primary, WATERMARK_PROMPT, "watermark_remove")
 
 
+def run_swap(config: Path, sku: str, stem: str, source: Path, out: Path,
+             project: str = "") -> dict:
+    """本地 inswapper_128 单张换脸，不产生图片 API 费用。"""
+    cmd = [
+        sys.executable, str(ROOT / "scripts" / "swap_one.py"),
+        "--config", str(config), "--stem", stem, "--sku", sku,
+        "--project", project,
+        "--image", str(source), "--out", str(out),
+    ]
+    proc = _run(cmd)
+    data = _last_json(proc.stdout)
+    return {"ok": proc.returncode == 0 and data.get("status") == "pass",
+            "data": data, "stdout": proc.stdout[-2000:],
+            "stderr": proc.stderr[-2000:]}
+
+
 def _archive_source(src: Path, sku: str) -> None:
     """从 NAS 移除已处理/重复的源文件，本地留一份，不写 NAS 子目录。"""
     dst_dir = Path("run") / "confirm_work" / "deleted_originals" / sku
@@ -193,6 +209,15 @@ def _archive_source(src: Path, sku: str) -> None:
 
 def _manual_reason(info: dict) -> str:
     for step in info.get("steps", []):
+        if step.get("action") == "换人脸" and not step.get("ok"):
+            data = step.get("data") or {}
+            error = str(data.get("error") or "").strip()
+            if error:
+                return error[:30]
+            sim = data.get("sim_target")
+            if sim is not None:
+                return f"换脸相似度{sim}"
+            return "本地换脸未通过"
         if step.get("action") == "去水印" and not step.get("ok"):
             return "去水印失败"
     return "处理异常"
@@ -252,6 +277,23 @@ def _second_one(sku_dir: Path, path: Path, actions, config: Path, cfg,
                 ok = False
             else:
                 current = _normalize_jpeg(wm, work / f"{stem}_wm_norm.jpg")
+        if ok and "换人脸" in actions:
+            face_dir = work / f"{stem}_face"
+            face_dir.mkdir(parents=True, exist_ok=True)
+            try:
+                project = sku_dir.resolve().relative_to(
+                    Path(cfg.root).resolve()
+                ).parts[0]
+            except (ValueError, IndexError):
+                project = sku_dir.parent.name
+            step = run_swap(
+                config, sku_dir.name, stem, current, face_dir / "face.jpg", project,
+            )
+            info["steps"].append({"action": "换人脸", **step})
+            if not step["ok"]:
+                ok = False
+            else:
+                current = face_dir / "face.jpg"
     except Exception as exc:
         ok = False
         info["error"] = str(exc)
@@ -728,11 +770,11 @@ def detail(source: Path, skus, dry_run: bool, force: bool,
         if out.is_file() and out_psd.is_file() and not force:
             continue
         if dry_run:
-            print(f"[dry] {sku_dir.name}: 首屏={images[0].name} 模特={len(images[1:7]) or len(images[:6])} "
+            print(f"[dry] {sku_dir.name}: 首屏={images[0].name} 模特={len(images[1:7])} "
                   f"白底={len(whites)} 细节={len(details)} 尺码图={len(charts)} "
                   f"文案={'有' if info.copy_text else '无'} 信息行={len(texts) - (1 if info.copy_text else 0)}")
             continue
-        models = images[1:7] if len(images) > 6 else images[:6]
+        models = images[1:7]
         used_whites = whites[:6]
         used_details = details[:4]
         cuts = detail_cuts(len(used_whites), len(used_details), len(models))

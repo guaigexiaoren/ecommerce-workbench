@@ -106,7 +106,7 @@ AI 项目/
 # --include-review --dry-run
 ```
 
-去耳饰逻辑已移除；`需二次调整/` 只处理 `_AI_去水印`。脸有问题回 `finalize` 走本地换脸，或重新生成。
+去耳饰逻辑已移除；`需二次调整/` 处理 `_AI_去水印`（API 图片编辑）和 `_AI_换人脸`（本地 inswapper_128，不走图片 API）。
 
 详情页/主图比例：
 
@@ -139,10 +139,10 @@ AI 项目/
 ```bash
 # 4) 可选：水印审计，只把 flagged 图放进 需二次调整/
 ./scripts/py.sh scripts/confirm_workflow.py --source ".../浪清/<日期>" --skus ... \
-  --stage watermark-audit --config run/projects/langqing/config.json
-# 5) 处理 需二次调整/（去水印）
+  --stage watermark-audit --config projects/langqing.config.json
+# 5) 处理 需二次调整/（去水印 / 本地换脸）
 ./scripts/py.sh scripts/confirm_workflow.py --source ".../浪清/<日期>" --skus ... \
-  --stage second --config run/projects/langqing/config.json
+  --stage second --config projects/langqing.config.json
 # 6) 主图比例 / 详情页 / 切片
 ./scripts/py.sh scripts/confirm_workflow.py --source ".../浪清/<日期>" --skus ... --stage ratios
 ./scripts/py.sh scripts/confirm_workflow.py --source ".../浪清/<日期>" --skus ... --stage detail --font "Alibaba PuHuiTi"
