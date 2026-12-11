@@ -39,13 +39,16 @@ def _fixed_face_dir(cfg: Config, project: str, project_dir: Path) -> Path:
     return project_dir / FACE_DIR
 
 
-def _iter_sku_dirs(project_dir: Path):
+def _iter_sku_dirs(project_dir: Path, dates: list[str] | None = None):
     """新目录：项目/日期/货号；也兼容项目/货号。"""
+    date_filter = set(dates or [])
     for child in sorted(project_dir.iterdir(), key=lambda p: natural_key(p.name)):
         if not child.is_dir() or is_ignored(child.name):
             continue
         if (child / MODEL_DIR).is_dir() or (child / CLOTHING_DIR).is_dir():
             yield child
+            continue
+        if date_filter and child.name not in date_filter:
             continue
         for sku_dir in sorted(child.iterdir(), key=lambda p: natural_key(p.name)):
             if not sku_dir.is_dir() or is_ignored(sku_dir.name):
@@ -61,7 +64,8 @@ def _ensure_ai_dirs(sku_dir: Path) -> None:
 
 def _scan_once_project_date(cfg: Config, conn,
                             projects: list[str] | None = None,
-                            skus: list[str] | None = None) -> dict:
+                            skus: list[str] | None = None,
+                            dates: list[str] | None = None) -> dict:
     """新目录扫描：项目/日期/货号/{模特图,衣服图,AI成品}。"""
     root = Path(cfg.root)
     project_filter = set(projects or [])
@@ -103,7 +107,7 @@ def _scan_once_project_date(cfg: Config, conn,
             )
         face_hashes = [db.get_or_create_hash(conn, p, "face") for p in faces]
 
-        for sku_dir in _iter_sku_dirs(project_dir):
+        for sku_dir in _iter_sku_dirs(project_dir, dates):
             sku = sku_dir.name
             date = "" if sku_dir.parent == project_dir else sku_dir.parent.name
             if sku_filter and sku not in sku_filter:
@@ -199,7 +203,8 @@ def _scan_once_project_date(cfg: Config, conn,
 
 def _preflight_project_date(cfg: Config,
                             projects: list[str] | None = None,
-                            skus: list[str] | None = None) -> list[dict]:
+                            skus: list[str] | None = None,
+                            dates: list[str] | None = None) -> list[dict]:
     root = Path(cfg.root)
     project_filter = set(projects or [])
     sku_filter = set(skus or [])
@@ -215,7 +220,7 @@ def _preflight_project_date(cfg: Config,
             continue
         face_dir = _fixed_face_dir(cfg, project, project_dir)
         faces = select_faces(face_dir)
-        for sku_dir in _iter_sku_dirs(project_dir):
+        for sku_dir in _iter_sku_dirs(project_dir, dates):
             sku = sku_dir.name
             date = "" if sku_dir.parent == project_dir else sku_dir.parent.name
             if sku_filter and sku not in sku_filter:
@@ -251,14 +256,16 @@ def _preflight_project_date(cfg: Config,
 
 
 def scan_once(cfg: Config, conn, projects: list[str] | None = None,
-              skus: list[str] | None = None) -> dict:
+              skus: list[str] | None = None,
+              dates: list[str] | None = None) -> dict:
     if cfg.layout == "project_date":
-        return _scan_once_project_date(cfg, conn, projects, skus)
+        return _scan_once_project_date(cfg, conn, projects, skus, dates)
     return _scan_once_legacy(cfg, conn, projects, skus)
 
 
 def _scan_once_legacy(cfg: Config, conn, projects: list[str] | None = None,
-                      skus: list[str] | None = None) -> dict:
+                      skus: list[str] | None = None,
+                      dates: list[str] | None = None) -> dict:
     """扫描任务组；projects/skus 非空时只处理指定范围。"""
     root = Path(cfg.root)
     project_filter = set(projects or [])
@@ -401,14 +408,16 @@ def _scan_once_legacy(cfg: Config, conn, projects: list[str] | None = None,
 
 
 def preflight_once(cfg: Config, projects: list[str] | None = None,
-                   skus: list[str] | None = None) -> list[dict]:
+                   skus: list[str] | None = None,
+                   dates: list[str] | None = None) -> list[dict]:
     if cfg.layout == "project_date":
-        return _preflight_project_date(cfg, projects, skus)
+        return _preflight_project_date(cfg, projects, skus, dates)
     return _preflight_legacy(cfg, projects, skus)
 
 
 def _preflight_legacy(cfg: Config, projects: list[str] | None = None,
-                      skus: list[str] | None = None) -> list[dict]:
+                      skus: list[str] | None = None,
+                      dates: list[str] | None = None) -> list[dict]:
     """只检查素材是否齐全、预计付费调用；不建任务、不调用模型。"""
     root = Path(cfg.root)
     project_filter = set(projects or [])

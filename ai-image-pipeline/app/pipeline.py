@@ -363,12 +363,13 @@ class Pipeline:
 
 def scanner_loop(cfg: Config, stop: threading.Event,
                  projects: list[str] | None = None,
-                 skus: list[str] | None = None) -> None:
+                 skus: list[str] | None = None,
+                 dates: list[str] | None = None) -> None:
     conn = db.connect(cfg)
     try:
         while not stop.is_set():
             try:
-                scan_once(cfg, conn, projects=projects, skus=skus)
+                scan_once(cfg, conn, projects=projects, skus=skus, dates=dates)
             except Exception:  # noqa: BLE001
                 log.exception("扫描失败")
                 conn.rollback()

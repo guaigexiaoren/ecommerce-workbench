@@ -134,11 +134,12 @@ def cmd_models(cfg: Config) -> int:
 
 
 def cmd_scan(cfg: Config, projects: list[str] | None = None,
-             skus: list[str] | None = None) -> int:
+             skus: list[str] | None = None,
+             dates: list[str] | None = None) -> int:
     db.init_db(cfg)
     conn = db.connect(cfg)
     try:
-        summary = scan_once(cfg, conn, projects=projects, skus=skus)
+        summary = scan_once(cfg, conn, projects=projects, skus=skus, dates=dates)
     finally:
         conn.close()
     print(json.dumps(summary, ensure_ascii=False))
@@ -157,8 +158,9 @@ PREFLIGHT_ERRORS = {
 
 
 def cmd_preflight(cfg: Config, projects: list[str] | None = None,
-                  skus: list[str] | None = None) -> int:
-    rows = preflight_once(cfg, projects=projects, skus=skus)
+                  skus: list[str] | None = None,
+                  dates: list[str] | None = None) -> int:
+    rows = preflight_once(cfg, projects=projects, skus=skus, dates=dates)
     if not rows:
         print("没有找到可检查的货号")
         return 0
@@ -192,7 +194,8 @@ def cmd_preflight(cfg: Config, projects: list[str] | None = None,
 
 def cmd_once(cfg: Config, limit: int, projects: list[str] | None = None,
              skus: list[str] | None = None,
-             task_ids: list[int] | None = None) -> int:
+             task_ids: list[int] | None = None,
+             dates: list[str] | None = None) -> int:
     removed = cleanup_cache(cfg.cache_dir)
     if removed:
         print(f"清理旧缓存 {removed} 个")
@@ -203,7 +206,7 @@ def cmd_once(cfg: Config, limit: int, projects: list[str] | None = None,
         if task_ids:
             print("按任务 ID 运行，跳过扫描")
         else:
-            summary = scan_once(cfg, conn, projects=projects, skus=skus)
+            summary = scan_once(cfg, conn, projects=projects, skus=skus, dates=dates)
             print("扫描:", json.dumps(summary, ensure_ascii=False))
         pipeline = Pipeline(cfg, projects=projects, skus=skus, task_ids=task_ids)
         seen: set[int] = set()
@@ -245,7 +248,8 @@ def _lan_ip() -> str:
 
 def cmd_serve(cfg: Config, projects: list[str] | None = None,
               skus: list[str] | None = None,
-              task_ids: list[int] | None = None) -> int:
+              task_ids: list[int] | None = None,
+              dates: list[str] | None = None) -> int:
     removed = cleanup_cache(cfg.cache_dir)
     if removed:
         print(f"清理旧缓存 {removed} 个")
@@ -258,7 +262,7 @@ def cmd_serve(cfg: Config, projects: list[str] | None = None,
 
     stop = threading.Event()
     scanner = threading.Thread(
-        target=scanner_loop, args=(cfg, stop, projects, skus),
+        target=scanner_loop, args=(cfg, stop, projects, skus, dates),
         daemon=True, name="scanner",
     )
     scanner.start()
@@ -472,6 +476,7 @@ def cmd_task(cfg: Config, args) -> int:
 def _add_scope_args(parser: argparse.ArgumentParser, with_task: bool = True) -> None:
     parser.add_argument("--project", action="append", default=None, help="只处理指定项目，可重复")
     parser.add_argument("--sku", action="append", default=None, help="只处理指定货号，可重复")
+    parser.add_argument("--date", action="append", default=None, help="只处理指定日期，可重复")
     if with_task:
         parser.add_argument("--task", action="append", type=int, default=None, help="只处理指定任务 ID，可重复")
 
@@ -557,6 +562,7 @@ def main(argv=None) -> int:
                     cfg,
                     project.options.get("scan_projects"),
                     project.options.get("scan_skus"),
+                    project.options.get("scan_dates"),
                 )
             return cmd_serve(cfg)
         setup_logging(None, args.verbose)
@@ -571,13 +577,13 @@ def main(argv=None) -> int:
     if args.command == "models":
         return cmd_models(cfg)
     if args.command == "scan":
-        return cmd_scan(cfg, args.project, args.sku)
+        return cmd_scan(cfg, args.project, args.sku, args.date)
     if args.command == "preflight":
-        return cmd_preflight(cfg, args.project, args.sku)
+        return cmd_preflight(cfg, args.project, args.sku, args.date)
     if args.command == "once":
-        return cmd_once(cfg, args.limit, args.project, args.sku, args.task)
+        return cmd_once(cfg, args.limit, args.project, args.sku, args.task, args.date)
     if args.command == "serve":
-        return cmd_serve(cfg, args.project, args.sku, args.task)
+        return cmd_serve(cfg, args.project, args.sku, args.task, args.date)
     if args.command == "deliver":
         return cmd_deliver(cfg, args.project, args.force, args.dry_run)
     if args.command == "review":

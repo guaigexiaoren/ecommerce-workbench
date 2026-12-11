@@ -47,6 +47,7 @@ cd ai-image-pipeline
 | `review.port` | 该项目的审核台端口；每个项目要不同 |
 | `options.face_python` | 人脸流程用的 Python，默认 `~/.venvs/ai-image-pipeline/bin/python` |
 | `options.stage` | 传给 `stage_project.py` 的参数 |
+| `options.scan_projects` / `scan_skus` / `scan_dates` | 限定扫描的项目/货号/日期 |
 | `options.prepare` | 传给 `prepare_tasks.py` 的参数 |
 | `options.generate` | 传给 `run_front_only_batch.py` 的参数 |
 | `options.finalize` | 传给 `finalize_with_inswapper.py` 的参数 |

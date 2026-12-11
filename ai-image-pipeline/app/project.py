@@ -204,10 +204,11 @@ def scan(project: Project, args) -> int:
     opts = project.options.get("scan") or {}
     projects = opts.get("projects") or project.options.get("scan_projects") or None
     skus = opts.get("skus") or project.options.get("scan_skus") or None
+    dates = opts.get("dates") or project.options.get("scan_dates") or None
     db.init_db(cfg)
     conn = db.connect(cfg)
     try:
-        summary = scan_once(cfg, conn, projects=projects, skus=skus)
+        summary = scan_once(cfg, conn, projects=projects, skus=skus, dates=dates)
     finally:
         conn.close()
     print(json.dumps(summary, ensure_ascii=False))

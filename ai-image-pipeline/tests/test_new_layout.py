@@ -56,6 +56,24 @@ class NewLayoutTest(unittest.TestCase):
             finally:
                 conn.close()
 
+    def test_scan_date_filter(self):
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            root = base / "素材"
+            build_new_tree(root, date="12.8", sku="货号1")
+            build_new_tree(root, date="12.9", sku="货号2")
+            cfg = self._cfg(base, root)
+            db.init_db(cfg)
+            conn = db.connect(cfg)
+            try:
+                summary = scan_once(cfg, conn, projects=["项目A"], dates=["12.8"])
+                self.assertEqual(summary["created"], 1)
+                task = conn.execute("SELECT model_path FROM tasks").fetchone()
+                self.assertIn("/12.8/", task["model_path"])
+                self.assertNotIn("/12.9/", task["model_path"])
+            finally:
+                conn.close()
+
     def test_detect_top_only_and_bottom_only(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
