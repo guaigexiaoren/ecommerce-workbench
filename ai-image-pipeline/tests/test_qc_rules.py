@@ -3,8 +3,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from helpers import PROJECT_ROOT, write_png  # noqa: F401
-from app.qc import QC_ITEMS, aggregate, apply_hard_checks, parse_qc_json
+from helpers import PROJECT_ROOT, make_cfg, write_png  # noqa: F401
+from app.qc import (
+    QC_ITEMS, _qc_reference_items, aggregate, apply_hard_checks, parse_qc_json,
+)
 
 
 def make_qc(verdicts=None, blocking=None) -> dict:
@@ -51,6 +53,25 @@ class QcRulesTest(unittest.TestCase):
         checked = apply_hard_checks(qc, None, None)
         self.assertEqual(checked["items"]["garment_details"]["verdict"], "fail")
         self.assertEqual(aggregate(checked), "fail")
+
+    def test_qc_references_stay_within_budget(self):
+        with tempfile.TemporaryDirectory() as td:
+            cfg = make_cfg(Path(td))
+            roles = [
+                {"part": "上装", "group": "整体", "role": f"整体{i}", "path": f"/tmp/{i}.png"}
+                for i in range(20)
+            ]
+            task = {
+                "model_path": "/tmp/model.png",
+                "final_path": "/tmp/final.png",
+                "face_path": "/tmp/face.png",
+                "face_paths": json.dumps(["/tmp/face.png"]),
+                "clothing_roles": json.dumps(roles),
+                "task_type": "上装",
+            }
+            items = _qc_reference_items(cfg, task)
+            self.assertLessEqual(len(items), cfg.max_one_shot_refs)
+            self.assertEqual(items[-1][1], "final")
 
     def test_aspect_uses_nearest_standard_ratio(self):
         with tempfile.TemporaryDirectory() as td:

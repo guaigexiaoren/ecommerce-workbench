@@ -115,14 +115,19 @@ def _qc_reference_items(cfg: Config, task, include_faces: bool = True) -> list[t
             items.append((path, "face", f"人脸图{idx}（身份基准）"))
     items.append((task["final_path"], "final", "成品（被检对象，最后一张）"))
 
-    # 14 张上限：超了先丢细节，不丢人脸和成品
+    # 14 张上限：超了先丢细节，再丢靠后的整体图，不丢人脸和成品
     while len(items) > cfg.max_one_shot_refs:
         for i in range(len(items) - 1, -1, -1):
             if items[i][1] == "detail":
                 items.pop(i)
                 break
         else:
-            break
+            for i in range(len(items) - 2, 0, -1):
+                if items[i][1] == "overall":
+                    items.pop(i)
+                    break
+            else:
+                break
     return items
 
 
