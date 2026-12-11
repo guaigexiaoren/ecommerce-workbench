@@ -1,0 +1,862 @@
+#!/usr/bin/env python3
+"""确认图工作流：需二次调整 → 确认图 → 套比例 → 详情页。
+
+默认只做前两个阶段；详情页用 --stage detail。
+用 .venv-face/bin/python 运行（需要 PIL / insightface / Photoshop）。
+"""
+from __future__ import annotations
+
+import argparse
+import io
+import json
+import math
+import os
+import re
+import shutil
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime
+from pathlib import Path
+
+from PIL import Image, ImageChops, ImageOps
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from app import db  # noqa: E402
+from app.config import load_config  # noqa: E402
+from app.detail_info import read_detail_info  # noqa: E402
+from app.watermark_audit import audit_project  # noqa: E402
+
+PSD_ROOT = Path("/Volumes/AI作图/内部项目/AI 项目/固定资料库")
+DEFAULT_FONT = "Alibaba PuHuiTi"
+RATIO_PSD_ROOT = PSD_ROOT / "主图比例"
+RATIOS = {
+    "1比1": ("1比1.psd", (176, -6, 1088, 1452)),
+    "3比4": ("3比4.psd", (0, 0, 1440, 1920)),
+    "9比16": ("9比16.psd", (-90, 0, 1620, 2160)),
+}
+WATERMARK_PROMPT = (
+    "Remove ALL white text at the bottom edge, including every letter of the brand name "
+    "and the season/year (2025 or 2026), and remove the small circular logo near the shoe. "
+    "Erase all letters completely; do not leave partial letters. Reconstruct the background "
+    "naturally. Keep the person, clothing, pose, background, crop and lighting exactly "
+    "unchanged. Output one photorealistic image."
+)
+DETAIL_TEMPLATE = PSD_ROOT / "详情页" / "浪清详情页(模板).psd"
+DETAIL_HIDE = [
+    "首屏1",
+    "白底1", "白底2", "白底3", "白底4", "白底5", "白底6",
+    "细节1", "细节2", "细节3", "细节4",
+    "模特1", "模特2", "模特3", "模特4", "模特5", "模特6",
+]
+DETAIL_SLOTS = {
+    "首屏1": (-1, 37, 1443, 1928),
+    "白底1": (88, 4000, 621, 587),
+    "白底2": (742, 4000, 621, 587),
+    "白底3": (88, 4626, 621, 588),
+    "白底4": (742, 4626, 621, 588),
+    "白底5": (88, 5249, 621, 587),
+    "白底6": (742, 5249, 621, 587),
+    "细节1": (99, 5990, 1241, 746),
+    "细节2": (99, 6751, 1241, 746),
+    "细节3": (99, 7512, 477, 478),
+    "细节4": (603, 7512, 737, 478),
+    "模特1": (-4, 8282, 1449, 1917),
+    "模特2": (-4, 10317, 1449, 1917),
+    "模特3": (-4, 12358, 1449, 1917),
+    "模特4": (-4, 14386, 1449, 1917),
+    "模特5": (-4, 16426, 1449, 1917),
+    "模特6": (-4, 18460, 1449, 1917),
+}
+SIZE_CHART_RECT = (56, 3085, 1325, 483)
+MANUAL_MARK = "AI处理不了"
+WHITE_ROW_TOPS = (4000, 4626, 5249)
+WHITE_BOTTOM = 5836
+DETAIL_TOPS = (5990, 6751, 7512)
+DETAIL_BOTTOM = 7990
+MODEL_LABEL_TOP = 8135
+MODEL_TOPS = (8282, 10317, 12358, 14386, 16426, 18460)
+MODEL_BOTTOM = 20377
+DETAIL_GROUPS = {
+    "首屏1": "首屏",
+    "白底1": "白底", "白底2": "白底", "白底3": "白底",
+    "白底4": "白底", "白底5": "白底", "白底6": "白底",
+    "细节1": "细节", "细节2": "细节", "细节3": "细节", "细节4": "细节",
+    "模特1": "模特展示", "模特2": "模特展示", "模特3": "模特展示",
+    "模特4": "模特展示", "模特5": "模特展示", "模特6": "模特展示",
+    "尺码图": "尺码表",
+}
+
+
+def load_env() -> None:
+    """载入 API key 环境文件；只补缺失项，不打印任何值。"""
+    path = Path.home() / ".config" / "ai-image-pipeline" / "env"
+    if not path.is_file():
+        return
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[7:].strip()
+        if "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        value = value.strip().strip("'\"")
+        if key and key.replace("_", "").isalnum() and key not in os.environ:
+            os.environ[key] = value
+
+
+def parse_second(name: str):
+    base = name.rsplit(".", 1)[0]
+    if "_AI" not in base:
+        return None
+    stem, rest = base.split("_AI", 1)
+    rest = rest.lstrip("_")
+    tokens = [x for x in rest.split("_") if x]
+    actions = [x for x in ("去水印", "换人脸") if x in tokens]
+    return stem, actions, rest
+
+
+def _run(cmd, cwd=ROOT, timeout=None):
+    return subprocess.run(cmd, cwd=str(cwd), text=True, capture_output=True,
+                          timeout=timeout)
+
+
+def _last_json(text: str):
+    for line in reversed((text or "").splitlines()):
+        line = line.strip()
+        if line.startswith("{") and line.endswith("}"):
+            try:
+                return json.loads(line)
+            except ValueError:
+                pass
+    return {}
+
+
+def run_image_edit(config: Path, source: Path, out: Path, primary: str,
+                   prompt: str, stage: str, models=None) -> dict:
+    if models is None:
+        models = []
+        for model in ("gemini-3.1-flash-image", primary, "gemini-3-pro-image"):
+            if model and model not in models:
+                models.append(model)
+    attempts = []
+    for model in models:
+        cmd = [
+            sys.executable, str(ROOT / "scripts" / "remove_watermark.py"),
+            "--config", str(config), "--task", "0",
+            "--source", str(source), "--out", str(out),
+            "--model", model, "--prompt", prompt, "--stage", stage,
+            "--timeout", "360",
+        ]
+        try:
+            proc = _run(cmd, timeout=420)
+        except subprocess.TimeoutExpired:
+            attempts.append({"model": model, "ok": False, "state": "timeout",
+                             "http_status": None, "error": "subprocess timeout"})
+            break
+        info = _last_json(proc.stdout)
+        ok = proc.returncode == 0 and out.is_file()
+        attempts.append({
+            "model": model, "ok": ok, "state": info.get("state"),
+            "http_status": info.get("http_status"),
+            "error": (info.get("error") or "")[-500:],
+        })
+        if ok:
+            return {"ok": True, "model": model, "attempts": attempts,
+                    "stdout": proc.stdout[-2000:], "stderr": proc.stderr[-2000:]}
+        # 内容安全拦截属于已确认失败，可换模型；unknown 不自动重试。
+        if info.get("state") != "failed_known":
+            break
+    return {"ok": False, "attempts": attempts,
+            "stdout": proc.stdout[-2000:], "stderr": proc.stderr[-2000:]}
+
+
+def run_watermark(config: Path, source: Path, out: Path, primary: str) -> dict:
+    return run_image_edit(config, source, out, primary, WATERMARK_PROMPT, "watermark_remove")
+
+
+def run_swap(config: Path, sku: str, stem: str, source: Path, out: Path) -> dict:
+    cmd = [
+        sys.executable, str(ROOT / "scripts" / "swap_one.py"),
+        "--config", str(config), "--stem", stem, "--sku", sku,
+        "--image", str(source), "--out", str(out),
+    ]
+    proc = _run(cmd)
+    data = _last_json(proc.stdout)
+    return {"ok": proc.returncode == 0 and data.get("status") == "pass",
+            "data": data, "stdout": proc.stdout[-2000:],
+            "stderr": proc.stderr[-2000:]}
+
+
+def _archive_source(src: Path, sku: str) -> None:
+    """从 NAS 移除已处理/重复的源文件，本地留一份，不写 NAS 子目录。"""
+    dst_dir = Path("run") / "confirm_work" / "deleted_originals" / sku
+    dst_dir.mkdir(parents=True, exist_ok=True)
+    dst = dst_dir / src.name
+    if dst.exists():
+        dst = dst_dir / f"{src.stem}_{datetime.now():%H%M%S}{src.suffix}"
+    shutil.move(str(src), str(dst))
+
+
+def _manual_reason(info: dict) -> str:
+    for step in info.get("steps", []):
+        if step.get("action") == "换人脸" and not step.get("ok"):
+            data = step.get("data") or {}
+            qc = data.get("qc") or {}
+            issues = qc.get("blocking_issues") or []
+            if issues:
+                return str(issues[0])[:30]
+            for key, value in (qc.get("items") or {}).items():
+                if isinstance(value, dict) and value.get("verdict") == "fail":
+                    return f"{key}未通过"
+            return "换脸QC未通过"
+        if step.get("action") == "去水印" and not step.get("ok"):
+            return "去水印失败"
+    return "处理异常"
+
+
+def _rename_manual(src: Path, reason: str) -> Path:
+    reason = re.sub(r'[\\/:*?"<>|\s]+', "", reason)[:30] or "QC未通过"
+    dst = src.with_name(f"{src.stem}__{MANUAL_MARK}_{reason}{src.suffix}")
+    if dst.exists():
+        dst = src.with_name(
+            f"{src.stem}__{MANUAL_MARK}_{reason}_{datetime.now():%H%M%S}{src.suffix}"
+        )
+    src.rename(dst)
+    return dst
+
+
+def _write_json(path: Path, data: dict):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".part")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _normalize_jpeg(src: Path, out: Path) -> Path:
+    with Image.open(src) as im:
+        if im.format == "JPEG":
+            return src
+        im.convert("RGB").save(out, format="JPEG", quality=95)
+    return out
+
+
+def _second_one(sku_dir: Path, path: Path, actions, config: Path, cfg,
+                force: bool) -> str:
+    second = sku_dir / "AI成品" / "需二次调整"
+    confirm = sku_dir / "AI成品" / "确认图"
+    stem = path.name.rsplit(".", 1)[0].split("_AI", 1)[0]
+    target_stem = f"{stem}_AI_已处理_{'_'.join(actions)}"
+    existing = [
+        p for p in confirm.glob(f"{target_stem}.*")
+        if p.suffix.lower() in (".jpg", ".jpeg", ".png")
+    ]
+    if existing and not force:
+        _archive_source(path, sku_dir.name)
+        return "skip"
+    work = Path("run") / "confirm_work" / sku_dir.name
+    work.mkdir(parents=True, exist_ok=True)
+    (work / f"{path.stem}.json").unlink(missing_ok=True)
+    current = path
+    info = {"source": str(path), "actions": actions, "steps": []}
+    ok = True
+    try:
+        if "去水印" in actions:
+            wm = work / f"{stem}_wm.jpg"
+            step = run_watermark(config, current, wm, cfg.watermark_model)
+            info["steps"].append({"action": "去水印", **step})
+            if not step["ok"]:
+                ok = False
+            else:
+                current = _normalize_jpeg(wm, work / f"{stem}_wm_norm.jpg")
+        if ok and "换人脸" in actions:
+            face_dir = work / f"{stem}_face"
+            face_dir.mkdir(parents=True, exist_ok=True)
+            step = run_swap(config, sku_dir.name, stem, current, face_dir / "face.jpg")
+            info["steps"].append({"action": "换人脸", **step})
+            if not step["ok"]:
+                ok = False
+            else:
+                current = face_dir / "face.jpg"
+    except Exception as exc:
+        ok = False
+        info["error"] = str(exc)
+    if ok:
+        target = confirm / f"{target_stem}{current.suffix.lower()}"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(current, target)
+        info.update(status="pass", output=str(target))
+        _write_json(work / f"{path.stem}.json", info)
+        _archive_source(path, sku_dir.name)
+        print(f"{sku_dir.name}/{path.name}: pass -> {target.name}", flush=True)
+        return "ok"
+    reason = _manual_reason(info)
+    info.update(status="manual", reason=reason)
+    _write_json(work / f"{path.stem}.json", info)
+    renamed = _rename_manual(path, reason)
+    print(f"{sku_dir.name}/{path.name}: manual -> {renamed.name} ({reason})", flush=True)
+    return "manual"
+
+
+def second_adjust(source: Path, config: Path, skus, dry_run: bool,
+                  force: bool, workers: int = 2):
+    from app.config import load_config
+
+    cfg = load_config(str(config))
+    count = {"ok": 0, "manual": 0, "skip": 0, "note": 0}
+    jobs = []
+    for sku_dir in sorted(source.iterdir()):
+        if not sku_dir.is_dir() or (skus and sku_dir.name not in skus):
+            continue
+        second = sku_dir / "AI成品" / "需二次调整"
+        if not second.is_dir():
+            continue
+        notes = []
+        for path in sorted(second.iterdir()):
+            if not path.is_file() or path.suffix.lower() not in (".jpg", ".jpeg", ".png"):
+                continue
+            if MANUAL_MARK in path.name:
+                continue
+            parsed = parse_second(path.name)
+            if parsed is None or not parsed[1]:
+                notes.append(path.name)
+                count["note"] += 1
+                continue
+            jobs.append((sku_dir, path, parsed[1]))
+        if notes:
+            notes_path = second / "备注.txt"
+            existing = set(notes_path.read_text(encoding="utf-8").splitlines()) \
+                if notes_path.is_file() else set()
+            with notes_path.open("a", encoding="utf-8") as f:
+                for name in notes:
+                    line = f"{name}\t无具体动作，未处理"
+                    if line not in existing:
+                        f.write(line + "\n")
+    if dry_run:
+        for sku_dir, path, actions in jobs:
+            stem = path.name.rsplit(".", 1)[0].split("_AI", 1)[0]
+            print(f"[dry] {sku_dir.name}/{path.name} -> "
+                  f"{stem}_AI_已处理_{'_'.join(actions)}.jpg actions={actions}")
+        print(json.dumps({"second": count}, ensure_ascii=False))
+        return
+    if jobs:
+        with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+            futures = [
+                pool.submit(_second_one, sku_dir, path, actions, config, cfg, force)
+                for sku_dir, path, actions in jobs
+            ]
+            for future in as_completed(futures):
+                try:
+                    count[future.result()] += 1
+                except Exception as exc:
+                    print(f"worker error: {exc}", flush=True)
+                    count["manual"] += 1
+    print(json.dumps({"second": count}, ensure_ascii=False))
+
+
+def _psd_job(jsx_path: Path, params: dict, work: Path) -> Path:
+    params_path = (work / "params.json").resolve()
+    _write_json(params_path, params)
+    jsx = jsx_path.read_text(encoding="utf-8").replace(
+        'readJson($.getenv("PSD_PARAMS"))', f'readJson("{params_path}")'
+    )
+    job = (work / "job.jsx").resolve()
+    job.write_text(jsx, encoding="utf-8")
+    return job
+
+
+def ensure_bg(ratio: str, force: bool = False) -> Path:
+    template_name, _ = RATIOS[ratio]
+    bg_dir = Path("run") / "confirm_work" / "psd_bg"
+    out = bg_dir / f"{ratio}.png"
+    if out.is_file() and not force:
+        return out
+    bg_dir.mkdir(parents=True, exist_ok=True)
+    work = Path("run") / "confirm_work" / "psd_job" / ratio
+    work.mkdir(parents=True, exist_ok=True)
+    job = _psd_job(ROOT / "scripts" / "psd_bg.jsx", {
+        "template": str(RATIO_PSD_ROOT / template_name), "layer": "1 (1)",
+        "out": str(out.resolve()),
+    }, work)
+    proc = _run(["osascript", "-e",
+                 f'tell application "Adobe Photoshop 2025" to do javascript file POSIX file "{job}"'])
+    if proc.returncode != 0 or not out.is_file():
+        raise RuntimeError(f"PSD background export failed: {proc.stderr}")
+    return out
+
+
+def _natural(text: str):
+    return [int(x) if x.isdigit() else x.lower() for x in re.split(r"(\d+)", text)]
+
+
+def confirmed_images(sku_dir: Path):
+    root = sku_dir / "AI成品" / "确认图"
+    if not root.is_dir():
+        return []
+    chosen = {}
+    for path in root.iterdir():
+        if not path.is_file() or path.suffix.lower() not in (".jpg", ".jpeg", ".png"):
+            continue
+        stem = path.name.split("_AI", 1)[0]
+        score = 1 if "_已处理" in path.name else 0
+        priority = 1 if "换人脸" in path.name else 0
+        candidate = (score, priority, path.stat().st_mtime, path)
+        if stem not in chosen or candidate[:3] > chosen[stem][:3]:
+            chosen[stem] = candidate
+    return [p for *_, p in sorted(chosen.values(), key=lambda x: _natural(x[3].name))]
+
+
+def _ink_mask(im: Image.Image, white: int = 245):
+    r, g, b = im.convert("RGB").split()
+    lut = [255 if v < white else 0 for v in range(256)]
+    return ImageChops.lighter(
+        ImageChops.lighter(r.point(lut), g.point(lut)), b.point(lut)
+    )
+
+
+def _edge_ink_counts(mask: Image.Image, columns: bool = False):
+    m = mask.transpose(Image.TRANSPOSE) if columns else mask
+    w, h = m.size
+    data = m.tobytes()
+    return [data.count(255, i * w, (i + 1) * w) for i in range(h)]
+
+
+def trim_white_border(im: Image.Image, white: int = 245,
+                      coverage: float = 0.99, max_frac: float = 0.12):
+    """裁掉四周接近纯白的边；只用于成品/模特图。"""
+    im = im.convert("RGB")
+    mask = _ink_mask(im, white)
+    w, h = mask.size
+    if mask.getbbox() is None:  # 全白，保持原图
+        return im
+    rows = _edge_ink_counts(mask)
+    flags = [c > (1.0 - coverage) * w for c in rows]
+    if not any(flags):
+        return im
+    top = flags.index(True)
+    bottom = h - flags[::-1].index(True)
+    max_v = int(h * max_frac)
+    top, bottom = min(top, max_v), max(bottom, h - max_v)
+    if bottom - top < 0.5 * h:
+        top, bottom = 0, h
+
+    sub = mask.crop((0, top, w, bottom))
+    cols = _edge_ink_counts(sub, columns=True)
+    flags = [c > (1.0 - coverage) * (bottom - top) for c in cols]
+    if not any(flags):
+        left, right = 0, w
+    else:
+        left = flags.index(True)
+        right = w - flags[::-1].index(True)
+        max_h = int(w * max_frac)
+        left, right = min(left, max_h), max(right, w - max_h)
+        if right - left < 0.5 * w:
+            left, right = 0, w
+    if (top, bottom, left, right) == (0, h, 0, w):
+        return im
+    return im.crop((left, top, right, bottom))
+
+
+def _fit_contain(im: Image.Image, size, max_upscale: float = 2.0):
+    scale = min(size[0] / im.width, size[1] / im.height, max_upscale)
+    if abs(scale - 1) > 0.001:
+        im = im.resize((max(1, round(im.width * scale)), max(1, round(im.height * scale))),
+                       Image.LANCZOS)
+    return im
+
+
+def _prune_ratio_variants(out_dir: Path, chosen: dict, sku: str, ratio: str):
+    if not out_dir.is_dir():
+        return
+    for p in out_dir.glob("*.jpg"):
+        stem = p.name.split("_AI", 1)[0]
+        if stem not in chosen or p.name != chosen[stem]:
+            dst_dir = Path("run") / "confirm_work" / "ratio_obsolete" / sku / ratio
+            dst_dir.mkdir(parents=True, exist_ok=True)
+            dst = dst_dir / p.name
+            if dst.exists():
+                dst = dst_dir / f"{p.stem}_{datetime.now():%H%M%S}{p.suffix}"
+            shutil.move(str(p), str(dst))
+
+
+def ratios(source: Path, skus, dry_run: bool, force: bool):
+    bgs = {}
+    for sku_dir in sorted(source.iterdir()):
+        if not sku_dir.is_dir() or (skus and sku_dir.name not in skus):
+            continue
+        images = confirmed_images(sku_dir)
+        if not images:
+            continue
+        chosen = {p.name.split("_AI", 1)[0]: p.name for p in images}
+        if not dry_run:
+            for ratio in RATIOS:
+                _prune_ratio_variants(
+                    sku_dir / "AI成品" / "确认图" / ratio, chosen, sku_dir.name, ratio
+                )
+        for src in images:
+            base = None
+            for ratio, (_, rect) in RATIOS.items():
+                out_dir = sku_dir / "AI成品" / "确认图" / ratio
+                out = out_dir / f"{src.stem}.jpg"
+                if out.is_file() and not force:
+                    continue
+                if dry_run:
+                    print(f"[dry] {sku_dir.name}/{src.name} -> {ratio}/{out.name}")
+                    continue
+                if base is None:
+                    with Image.open(src) as im:
+                        base = trim_white_border(im.convert("RGB"))
+                if not bgs:
+                    bgs = {r: ensure_bg(r, force) for r in RATIOS}
+                out_dir.mkdir(parents=True, exist_ok=True)
+                bg = Image.open(bgs[ratio]).convert("RGB")
+                canvas = ImageOps.fit(base, (rect[2], rect[3]), method=Image.LANCZOS)
+                bg.paste(canvas, (rect[0], rect[1]))
+                tmp = out.with_suffix(".jpg.part")
+                bg.save(tmp, format="JPEG", quality=92)
+                os.replace(tmp, out)
+        print(f"{sku_dir.name}: ratios {len(images)} images")
+
+
+def _images_in(root: Path, recursive: bool = False, min_long: int = 0):
+    if not root.is_dir():
+        return []
+    source = root.rglob("*") if recursive else root.glob("*")
+    paths = [
+        p for p in source
+        if p.is_file() and p.suffix.lower() in (".jpg", ".jpeg", ".png")
+    ]
+    if min_long:
+        usable = []
+        for p in paths:
+            try:
+                with Image.open(p) as im:
+                    if max(im.size) >= min_long:
+                        usable.append(p)
+            except Exception:
+                pass
+        paths = usable
+    return sorted(paths, key=lambda p: _natural(str(p.relative_to(root))))
+
+
+def _cover_canvas(src: Path, rect, trim: bool = True):
+    _, _, w, h = rect
+    with Image.open(src) as im:
+        rgb = im.convert("RGB")
+    if trim:
+        rgb = trim_white_border(rgb)
+    return ImageOps.fit(rgb, (w, h), method=Image.LANCZOS)
+
+
+def _contain_canvas(src: Path, rect, fill=(255, 255, 255)):
+    _, _, w, h = rect
+    im = _fit_contain(Image.open(src).convert("RGB"), (w, h))
+    canvas = Image.new("RGB", (w, h), fill)
+    canvas.paste(im, ((w - im.width) // 2, (h - im.height) // 2))
+    return canvas
+
+
+def _cover_paste(bg: Image.Image, src: Path, rect):
+    x, y, _, _ = rect
+    bg.paste(_cover_canvas(src, rect), (x, y))
+
+
+def _contain_paste(bg: Image.Image, src: Path, rect, fill=(255, 255, 255)):
+    x, y, _, _ = rect
+    bg.paste(_contain_canvas(src, rect, fill), (x, y))
+
+
+def ensure_detail_bg(work_root: Path, force: bool = False) -> Path:
+    work = work_root / "detail"
+    work.mkdir(parents=True, exist_ok=True)
+    out = work / "detail_bg.jpg"
+    if out.is_file() and not force:
+        return out
+    job = _psd_job(ROOT / "scripts" / "psd_detail_bg.jsx", {
+        "template": str(DETAIL_TEMPLATE),
+        "hide": DETAIL_HIDE,
+        "out": str(out.resolve()),
+    }, work)
+    proc = _run(["osascript", "-e",
+                 f'tell application "Adobe Photoshop 2025" to do javascript file POSIX file "{job}"'])
+    if proc.returncode != 0 or not out.is_file() or "MISSING" in proc.stdout:
+        raise RuntimeError(f"detail background export failed: {proc.stdout} {proc.stderr}")
+    return out
+
+
+def detail_cuts(nw: int, nd: int, nm: int):
+    cuts = []
+    if nw <= 0:
+        cuts.append((WHITE_ROW_TOPS[0], WHITE_BOTTOM))
+    else:
+        rows = math.ceil(nw / 2)
+        if rows < 3:
+            cuts.append((WHITE_ROW_TOPS[rows], WHITE_BOTTOM))
+    if nd <= 0:
+        cuts.append((DETAIL_TOPS[0], MODEL_LABEL_TOP))
+    elif nd == 1:
+        cuts.append((DETAIL_TOPS[1], DETAIL_BOTTOM))
+    elif nd == 2:
+        cuts.append((DETAIL_TOPS[2], DETAIL_BOTTOM))
+    if nm < 6:
+        cuts.append((MODEL_TOPS[nm] if nm > 0 else MODEL_TOPS[0], MODEL_BOTTOM))
+    return cuts
+
+
+def shift_y(y: int, cuts) -> int:
+    return y - sum(b - a for a, b in cuts if b <= y)
+
+
+def remove_vertical_ranges(im: Image.Image, cuts):
+    if not cuts:
+        return im
+    w, h = im.size
+    pieces = []
+    last = 0
+    for a, b in sorted(cuts):
+        if a > last:
+            pieces.append(im.crop((0, last, w, a)))
+        last = max(last, b)
+    if last < h:
+        pieces.append(im.crop((0, last, w, h)))
+    out = Image.new("RGB", (w, sum(p.height for p in pieces)))
+    top = 0
+    for p in pieces:
+        out.paste(p, (0, top))
+        top += p.height
+    return out
+
+
+def run_detail_layers(work: Path, out_psd: Path, items, moves, crop_height: int,
+                      texts=None) -> None:
+    job = _psd_job(ROOT / "scripts" / "psd_detail_layers.jsx", {
+        "template": str(DETAIL_TEMPLATE),
+        "hide": DETAIL_HIDE,
+        "out_psd": str(out_psd.resolve()),
+        "items": items,
+        "moves": moves,
+        "texts": texts or [],
+        "crop_height": crop_height,
+    }, work)
+    proc = _run(["osascript", "-e",
+                 f'tell application "Adobe Photoshop 2025" to do javascript file POSIX file "{job}"'],
+                timeout=1800)
+    if proc.returncode != 0 or not out_psd.is_file() or "ERRORS" in proc.stdout:
+        raise RuntimeError(f"detail PSD failed: {proc.stdout} {proc.stderr}")
+
+
+def slice_detail_jpg(src: Path, out_dir: Path, count: int = 15) -> int:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    with Image.open(src) as im:
+        w, h = im.size
+        for i in range(count):
+            top = round(i * h / count)
+            bottom = round((i + 1) * h / count)
+            part = im.crop((0, top, w, bottom))
+            out = out_dir / f"{i + 1}.jpg"
+            tmp = out.with_suffix(".jpg.part")
+            part.save(tmp, format="JPEG", quality=95, subsampling=0)
+            os.replace(tmp, out)
+    return count
+
+
+def slice_all(source: Path, skus, dry_run: bool, force: bool):
+    for sku_dir in sorted(source.iterdir()):
+        if not sku_dir.is_dir() or (skus and sku_dir.name not in skus):
+            continue
+        src = sku_dir / "AI成品" / "确认图" / "详情页" / f"{sku_dir.name}_详情页.jpg"
+        if not src.is_file():
+            continue
+        out_dir = src.parent / "切片"
+        if not force and all((out_dir / f"{i}.jpg").is_file() for i in range(1, 16)):
+            continue
+        if dry_run:
+            print(f"[dry] {sku_dir.name}: {src.name} -> 切片/1.jpg..15.jpg")
+            continue
+        slice_detail_jpg(src, out_dir, 15)
+        print(f"{sku_dir.name}: 切片 -> {out_dir} (15)")
+
+
+def detail(source: Path, skus, dry_run: bool, force: bool, font: str = DEFAULT_FONT):
+    work_root = Path("run") / "confirm_work"
+    bg_path = None if dry_run else ensure_detail_bg(work_root, force)
+    for sku_dir in sorted(source.iterdir()):
+        if not sku_dir.is_dir() or (skus and sku_dir.name not in skus):
+            continue
+        images = confirmed_images(sku_dir)
+        if not images:
+            continue
+        clothes = sku_dir / "衣服图"
+        info = read_detail_info(clothes / "详情页信息.xlsx")
+        whites = _images_in(clothes / "上装" / "白底图", min_long=400) + \
+            _images_in(clothes / "下装" / "白底图", min_long=400)
+        details = _images_in(clothes / "上装" / "细节", True, min_long=400) + \
+            _images_in(clothes / "下装" / "细节", True, min_long=400)
+        charts = _images_in(clothes / "尺码表", min_long=400)
+        if info.size_images:
+            charts = []
+            if len(info.size_images) == 1:
+                data, ext = info.size_images[0]
+                path = work_root / sku_dir.name / "detail_layers" / f"尺码图_xlsx.{ext}"
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(data)
+                charts = [path]
+            else:
+                # 两张尺寸图上下拼成一张，再放进 PSD 的 尺码表 组
+                size_parts = []
+                for data, _ in info.size_images:
+                    with Image.open(io.BytesIO(data)) as im:
+                        size_parts.append(im.convert("RGB"))
+                width = max(im.width for im in size_parts)
+                gap = 12
+                height = sum(im.height for im in size_parts) + gap * (len(size_parts) - 1)
+                canvas = Image.new("RGB", (width, height), "white")
+                y = 0
+                for im in size_parts:
+                    canvas.paste(im, ((width - im.width) // 2, y))
+                    y += im.height + gap
+                path = work_root / sku_dir.name / "detail_layers" / "尺码图_xlsx_combined.jpg"
+                path.parent.mkdir(parents=True, exist_ok=True)
+                canvas.save(path, format="JPEG", quality=95)
+                charts = [path]
+        texts = []
+        if info.copy_text:
+            texts.append({"name": "文案", "group": "文案", "text": info.copy_text, "font": font})
+        if info.info_text:
+            for line in info.info_text.splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                match = re.match(r"【\s*([^】]+?)\s*】", line)
+                if match:
+                    texts.append({"prefix": f"【 {match.group(1)} 】", "text": line, "font": font})
+                else:
+                    info.warnings.append(f"产品信息行无法识别: {line[:40]}")
+        for warning in info.warnings:
+            print(f"{sku_dir.name}: 提示 {warning}", flush=True)
+        out = sku_dir / "AI成品" / "确认图" / "详情页" / f"{sku_dir.name}_详情页.jpg"
+        out_psd = out.with_suffix(".psd")
+        if out.is_file() and out_psd.is_file() and not force:
+            continue
+        if dry_run:
+            print(f"[dry] {sku_dir.name}: 首屏={images[0].name} 模特={len(images[1:7]) or len(images[:6])} "
+                  f"白底={len(whites)} 细节={len(details)} 尺码图={len(charts)} "
+                  f"文案={'有' if info.copy_text else '无'} 信息行={len(texts) - (1 if info.copy_text else 0)}")
+            continue
+        models = images[1:7] if len(images) > 6 else images[:6]
+        used_whites = whites[:6]
+        used_details = details[:4]
+        cuts = detail_cuts(len(used_whites), len(used_details), len(models))
+        bg = remove_vertical_ranges(Image.open(bg_path).convert("RGB"), cuts)
+        layer_dir = work_root / sku_dir.name / "detail_layers"
+        layer_dir.mkdir(parents=True, exist_ok=True)
+        items = []
+
+        def add_layer(name: str, src: Path, rect, mode: str):
+            x, y, w, h = rect
+            new_rect = (x, shift_y(y, cuts), w, h)
+            canvas = _cover_canvas(src, new_rect, trim=True) if mode == "cover" \
+                else _contain_canvas(src, new_rect)
+            path = layer_dir / f"{name}.jpg"
+            canvas.save(path, format="JPEG", quality=95)
+            bg.paste(canvas, (new_rect[0], new_rect[1]))
+            items.append({
+                "name": name, "group": DETAIL_GROUPS[name],
+                "image": str(path.resolve()),
+                "x": new_rect[0], "y": new_rect[1], "w": new_rect[2], "h": new_rect[3],
+            })
+
+        add_layer("首屏1", images[0], DETAIL_SLOTS["首屏1"], "cover")
+        for i, src in enumerate(models, 1):
+            add_layer(f"模特{i}", src, DETAIL_SLOTS[f"模特{i}"], "cover")
+        for i, src in enumerate(used_whites, 1):
+            rect = DETAIL_SLOTS[f"白底{i}"]
+            if i == len(used_whites) and len(used_whites) % 2 == 1:
+                row = (i + 1) // 2 - 1
+                rect = (88 + (1275 - 621) // 2, WHITE_ROW_TOPS[row], 621,
+                        DETAIL_SLOTS[f"白底{i}"][3])
+            add_layer(f"白底{i}", src, rect, "contain")
+        for i, src in enumerate(used_details, 1):
+            rect = DETAIL_SLOTS[f"细节{i}"]
+            if i == 3 and len(used_details) == 3:
+                rect = (99 + (1241 - 477) // 2, DETAIL_TOPS[2], 477, 478)
+            add_layer(f"细节{i}", src, rect, "contain")
+        if charts:
+            add_layer("尺码图", charts[0], SIZE_CHART_RECT, "contain")
+
+        moves = []
+        for name, y in (("退货流程", 22628), ("洗护指南", 20476),
+                        ("Model", 8135), ("模特展示", 8136),
+                        ("矩形 5 拷贝 2", 8135)):
+            dy = y - shift_y(y, cuts)
+            if dy:
+                moves.append({"name": name, "dy": dy})
+        crop_height = 23832 - sum(b - a for a, b in cuts)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        tmp = out.with_suffix(".jpg.part")
+        bg.save(tmp, format="JPEG", quality=92)
+        os.replace(tmp, out)
+        run_detail_layers(work_root / sku_dir.name, out_psd, items, moves, crop_height,
+                          texts=texts)
+        print(f"{sku_dir.name}: detail -> {out} + {out_psd.name}")
+
+
+def main() -> int:
+    global DETAIL_TEMPLATE
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--source", required=True)
+    parser.add_argument("--config", default="", help="换衣/去水印阶段需要；详情页/比例阶段不需要")
+    parser.add_argument("--skus", default="all")
+    parser.add_argument("--stage",
+                        choices=("watermark-audit", "second", "ratios", "detail", "slice", "all"),
+                        default="all")
+    parser.add_argument("--include-review", action="store_true",
+                        help="水印审计也检查 AI成品/人工审核/")
+    parser.add_argument("--detail-template", default="",
+                        help="覆盖详情页 PSD；默认固定资料库/详情页/浪清详情页(模板).psd")
+    parser.add_argument("--font", default=DEFAULT_FONT,
+                        help="详情页文字字体；默认 Alibaba PuHuiTi")
+    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--force", action="store_true")
+    parser.add_argument("--workers", type=int, default=2)
+    args = parser.parse_args()
+    load_env()
+    if args.detail_template:
+        DETAIL_TEMPLATE = Path(args.detail_template).expanduser().resolve()
+    source = Path(args.source)
+    skus = None if args.skus.strip().lower() == "all" else {s.strip() for s in args.skus.split(",")}
+    if args.stage in ("watermark-audit", "all"):
+        if not args.config:
+            parser.error("--stage watermark-audit/all 需要 --config")
+        cfg = load_config(args.config)
+        db.init_db(cfg)
+        conn = db.connect(cfg)
+        try:
+            summary = audit_project(
+                conn, cfg, source, skus,
+                include_review=args.include_review,
+                dry_run=args.dry_run, force=args.force,
+            )
+        finally:
+            conn.close()
+        print(json.dumps(summary, ensure_ascii=False))
+    if args.stage in ("second", "all"):
+        if not args.config:
+            parser.error("--stage second/all 需要 --config")
+        second_adjust(source, Path(args.config), skus, args.dry_run, args.force, args.workers)
+    if args.stage in ("ratios", "all"):
+        ratios(source, skus, args.dry_run, args.force)
+    if args.stage in ("detail", "all"):
+        detail(source, skus, args.dry_run, args.force, args.font)
+    if args.stage in ("slice", "all"):
+        slice_all(source, skus, args.dry_run, args.force)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

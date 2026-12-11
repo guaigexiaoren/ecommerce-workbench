@@ -102,9 +102,19 @@ def publish(
 
 
 class Pipeline:
-    def __init__(self, cfg: Config, stop_event: threading.Event | None = None):
+    def __init__(
+        self,
+        cfg: Config,
+        stop_event: threading.Event | None = None,
+        projects: list[str] | None = None,
+        skus: list[str] | None = None,
+        task_ids: list[int] | None = None,
+    ):
         self.cfg = cfg
         self.stop = stop_event or threading.Event()
+        self.projects = [p for p in (projects or []) if p]
+        self.skus = [s for s in (skus or []) if s]
+        self.task_ids = [int(t) for t in (task_ids or [])]
 
     @staticmethod
     def _reload(conn, task_id: int):
@@ -126,10 +136,23 @@ class Pipeline:
     def claim(self, conn):
         now = now_iso()
         placeholders = ",".join("?" for _ in CLAIMABLE)
+        where = [
+            f"status IN ({placeholders})",
+            "(next_run_at IS NULL OR next_run_at <= ?)",
+        ]
+        params: list = [*CLAIMABLE, now]
+        if self.projects:
+            where.append("project IN (%s)" % ",".join("?" for _ in self.projects))
+            params.extend(self.projects)
+        if self.skus:
+            where.append("sku IN (%s)" % ",".join("?" for _ in self.skus))
+            params.extend(self.skus)
+        if self.task_ids:
+            where.append("id IN (%s)" % ",".join("?" for _ in self.task_ids))
+            params.extend(self.task_ids)
         row = conn.execute(
-            f"SELECT * FROM tasks WHERE status IN ({placeholders}) "
-            "AND (next_run_at IS NULL OR next_run_at <= ?) ORDER BY id LIMIT 1",
-            (*CLAIMABLE, now),
+            "SELECT * FROM tasks WHERE " + " AND ".join(where) + " ORDER BY id LIMIT 1",
+            params,
         ).fetchone()
         if not row:
             return None
@@ -338,12 +361,14 @@ class Pipeline:
             conn.close()
 
 
-def scanner_loop(cfg: Config, stop: threading.Event) -> None:
+def scanner_loop(cfg: Config, stop: threading.Event,
+                 projects: list[str] | None = None,
+                 skus: list[str] | None = None) -> None:
     conn = db.connect(cfg)
     try:
         while not stop.is_set():
             try:
-                scan_once(cfg, conn)
+                scan_once(cfg, conn, projects=projects, skus=skus)
             except Exception:  # noqa: BLE001
                 log.exception("扫描失败")
                 conn.rollback()

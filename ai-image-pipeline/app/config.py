@@ -54,6 +54,8 @@ class Config:
     min_face_images: int = 4
     ps_max_upload_mb: int = 25
     nas_dir: str = ""
+    layout: str = "legacy"
+    fixed_library: str = ""
     face_angle_mode: str = "bucket"
     face_policy: str = "real_front"
     try_variant_a: bool = True
@@ -141,6 +143,8 @@ def load_config(path: str | os.PathLike | None = None) -> Config:
         min_face_images=max(0, int(raw.get("min_face_images", 4))),
         ps_max_upload_mb=max(1, int(raw.get("ps_max_upload_mb", 25))),
         nas_dir=str(raw.get("nas_dir", "")).strip(),
+        layout=str(raw.get("layout", "legacy")).strip() or "legacy",
+        fixed_library=str(raw.get("fixed_library", "")).strip(),
         face_angle_mode=str(raw.get("face_angle_mode", "bucket")).strip() or "bucket",
         face_policy=str(raw.get("face_policy", "real_front")).strip() or "real_front",
         try_variant_a=bool(raw.get("try_variant_a", True)),

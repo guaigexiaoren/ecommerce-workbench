@@ -185,6 +185,31 @@ cd ai-image-pipeline
 
 审核台地址启动后打印，token 在 `run/review_token.txt`。
 
+### 4.1 项目统一入口（推荐）
+
+每个项目一份 `projects/<名字>.json`，所有操作都带 `--project`，不再各记一套脚本：
+
+```bash
+python -m app project list
+python -m app project status  --project 12.8
+python -m app project stage   --project 12.8 --force
+python -m app project scan    --project 12.8
+python -m app preflight       --project 12.8          # 只检查缺图和预计付费，不建任务
+python -m app project prepare --project 12.8
+python -m app project generate --project 12.8 --ids 1,2,3
+python -m app project finalize --project 12.8 --ids 1,2,3
+python -m app project publish  --project 12.8 --ids 1,2,3
+
+# 一步跑完 generate → finalize → publish
+python -m app project run --project 12.8 --ids 1,2,3
+
+# 每个项目独立进程、独立审核端口
+python -m app project serve  --project 12.8
+python -m app project review --project 12.8
+```
+
+项目配置字段和模式见 `projects/README.md`。运行数据在 `run/projects/<名字>/`，不会和别的项目串 DB、台账、缓存。
+
 ## 5. 生成与质检流程
 
 1. **扫描**：按上表数量阈值检查每个任务组；达标才建任务。

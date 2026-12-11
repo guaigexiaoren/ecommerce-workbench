@@ -304,7 +304,7 @@ def apply_junjun(args, entries: list[dict]) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--project", required=True,
-                        choices=("12.8", "12.9", "zhouzhou", "junjun"))
+                        help="项目名；junjun 写 已换脸，其它项目写 AI成品")
     parser.add_argument("--config", required=True)
     parser.add_argument("--source", required=True)
     parser.add_argument("--run-dir", default="")

@@ -1,0 +1,28 @@
+{
+  "name": "浪清",
+  "mode": "generate",
+  "layout": "project_date",
+  "config": "projects/langqing.config.json",
+  "source": "/Volumes/AI作图/内部项目/AI 项目/浪清",
+  "run_dir": "run/projects/langqing",
+  "review": {
+    "port": 8791
+  },
+  "options": {
+    "face_python": ".venv-face/bin/python",
+    "scan_projects": ["浪清"],
+    "scan_skus": ["DA244q43205p"],
+    "prepare": {
+      "workers": 2,
+      "ignore_swappable": true
+    },
+    "generate": {
+      "workers": 2,
+      "face_defer": true
+    },
+    "finalize": {
+      "face_mode": "front",
+      "sharpen": "off"
+    }
+  }
+}

@@ -320,7 +320,7 @@ def process_entry(entry: dict, app, swapper, pcfg, conn_qc, args) -> dict:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--project", required=True,
-                        choices=("12.8", "12.9", "zhouzhou", "junjun"))
+                        help="项目名；junjun 走目录扫描，其它项目走 state.db")
     parser.add_argument("--config", required=True)
     parser.add_argument("--source", default="", help="NAS 项目根目录（周粥/君君必填）")
     parser.add_argument("--out-dir", default="")

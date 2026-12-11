@@ -1,0 +1,37 @@
+{
+  "name": "12.8",
+  "mode": "generate",
+  "config": "run/project_12.8/config.json",
+  "source": "/Volumes/AI作图/内部项目/AI 项目/12.8/浪清待生成款式图",
+  "run_dir": "run/projects/12.8",
+  "review": {
+    "port": 8788
+  },
+  "options": {
+    "face_python": ".venv-face/bin/python",
+    "stage": {
+      "project_name": "浪清待生成款式图",
+      "front_only": false,
+      "min_whole": 1,
+      "min_detail": 4,
+      "min_clothing": 7,
+      "min_faces": 4,
+      "max_faces": 12
+    },
+    "prepare": {
+      "workers": 2,
+      "ignore_swappable": true
+    },
+    "generate": {
+      "workers": 5,
+      "face_defer": true
+    },
+    "finalize": {
+      "face_mode": "front",
+      "sharpen": "off"
+    },
+    "publish": {
+      "apply_project": "12.8"
+    }
+  }
+}

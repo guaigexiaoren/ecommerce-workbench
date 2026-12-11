@@ -1,0 +1,145 @@
+# 项目配置
+
+每个项目一份 `<名字>.json`。所有项目命令都通过同一入口：
+
+```bash
+cd ai-image-pipeline
+
+python -m app project list
+python -m app project status  --project 12.8
+python -m app project stage   --project 12.8 --force
+python -m app project scan    --project 12.8
+python -m app project prepare --project 12.8
+python -m app project generate --project 12.8 --ids 1,2,3
+python -m app project finalize --project 12.8 --ids 1,2,3
+python -m app project publish  --project 12.8 --ids 1,2,3
+
+# 一步跑完 generate → finalize → publish
+python -m app project run --project 12.8 --ids 1,2,3
+```
+
+每个项目独立进程、独立端口：
+
+```bash
+python -m app project serve  --project 12.8
+python -m app project review --project 12.8
+```
+
+## 模式
+
+| mode | 用途 | 流程 |
+|---|---|---|
+| `generate` | 正常项目：生成换衣图 + 本地换脸 | stage → scan → prepare → generate → finalize → publish |
+| `face_only` | 已有成品，只换脸 | 直接跑 `run_face_swap_only.py`，写 `已换脸/` |
+| `repair` | 已有换衣成品，补换脸 | `refresh_faces.py` → `apply_face_refresh.py` |
+
+## 字段
+
+| 字段 | 说明 |
+|---|---|
+| `name` | 项目名；也是 `run/projects/<name>/` 的目录名 |
+| `mode` | `generate` / `face_only` / `repair` |
+| `config` | 引擎配置路径（模型、阈值、root 等） |
+| `source` | NAS 源项目根目录 |
+| `run_dir` | 项目运行目录，默认 `run/projects/<name>` |
+| `review.port` | 该项目的审核台端口；每个项目要不同 |
+| `options.face_python` | 人脸流程用的 Python，默认 `.venv-face/bin/python` |
+| `options.stage` | 传给 `stage_project.py` 的参数 |
+| `options.prepare` | 传给 `prepare_tasks.py` 的参数 |
+| `options.generate` | 传给 `run_front_only_batch.py` 的参数 |
+| `options.finalize` | 传给 `finalize_with_inswapper.py` 的参数 |
+| `options.publish` | `apply_project` 可指定写回时用的项目名 |
+| `options.face_only` | 传给 `run_face_swap_only.py` 的参数 |
+
+`stage` 会把源目录规范化到 `<run_dir>/staging/<project_name>/`；引擎配置里的 `root` 要指向这个 staging 目录。旧项目（12.8/12.9）继续用 `layout: "legacy"`，没有迁移。
+
+## 新目录布局（layout: project_date）
+
+```text
+AI 项目/
+├── 固定资料库/
+│   ├── 人脸库/<项目名>人脸图/          # 逻辑上一张正面脸；多张会告警
+│   ├── 详情页/<项目名>详情页(模板).psd  # 每项目一份
+│   └── 主图比例/{1比1,3比4,9比16}.psd
+├── <项目名>/<日期>/<货号-颜色>/
+│   ├── 模特图/
+│   ├── 衣服图/
+│   │   ├── 上装/{白底图,细节/<角色>}
+│   │   ├── 下装/{白底图,细节/<角色>}
+│   │   ├── 上身效果/
+│   │   └── 详情页信息.xlsx
+│   └── AI成品/{成功对比图,人工审核,需二次调整,确认图}
+└── 历史记录/                          # 忽略
+```
+
+引擎配置加两项：
+
+```json
+{
+  "layout": "project_date",
+  "fixed_library": "/Volumes/AI作图/内部项目/AI 项目/固定资料库",
+  "min_face_images": 1
+}
+```
+
+`详情页信息.xlsx`（每货号一份）：
+
+- A 列参数，B 列内容；
+- `产品文案` → PSD `文案` 组里最长的文本层；
+- `产品信息图` → 文字，按行 `【 颜色 】: ...`、`【 尺码选择 】: ...` 匹配 PSD 文本层；是图片则忽略；
+- `尺寸图...` → B 列的截图（支持 WPS `DISPIMG`）；多张会先上下拼成一张，再贴到 PSD `尺码表` 组；空值保持 PSD 默认。
+
+水印审计（先文本检查，只有 flagged 才进 `需二次调整/` 付图片编辑费）：
+
+```bash
+python scripts/confirm_workflow.py \
+  --source "/Volumes/AI作图/内部项目/AI 项目/浪清/12.8测试" \
+  --skus DA244q43205p --stage watermark-audit \
+  --config run/projects/langqing/config.json
+
+# 也审计 人工审核/；--dry-run 只看候选，不调用模型
+# --include-review --dry-run
+```
+
+去耳饰逻辑已移除；`需二次调整/` 只处理 `_AI_去水印` 和 `_AI_换人脸`。
+
+详情页/主图比例：
+
+```bash
+python scripts/confirm_workflow.py \
+  --source "/Volumes/AI作图/内部项目/AI 项目/浪清/12.8测试" \
+  --skus DA244q43205p --stage detail --font "Alibaba PuHuiTi"
+
+python scripts/confirm_workflow.py \
+  --source "/Volumes/AI作图/内部项目/AI 项目/浪清/12.8测试" \
+  --skus DA244q43205p --stage ratios
+```
+
+`--detail-template` 可覆盖项目详情页 PSD；`--font` 留给阿里巴巴普惠体，字体未安装时先传空字符串。
+
+## 完整链路（新结构）
+
+```bash
+# 1) 换衣：只生成衣服/姿势/背景，不换脸
+python -m app project generate --project langqing --ids 1,2,3
+# 2) 本地换脸 + 最终 QC
+python -m app project finalize --project langqing --ids 1,2,3
+# 3) 写回货号 AI成品：pass -> 成功对比图；manual/skip_face/qc_unknown -> 人工审核
+python -m app project publish  --project langqing --ids 1,2,3
+# 停，等人工审核
+```
+
+`publish` 后任务保持 `NEEDS_REVIEW`，不会自动进 `确认图`。人工审核后：
+
+```bash
+# 4) 可选：水印审计，只把 flagged 图放进 需二次调整/
+python scripts/confirm_workflow.py --source ".../浪清/<日期>" --skus ... \
+  --stage watermark-audit --config run/projects/langqing/config.json
+# 5) 处理 需二次调整/（去水印、换人脸）
+python scripts/confirm_workflow.py --source ".../浪清/<日期>" --skus ... \
+  --stage second --config run/projects/langqing/config.json
+# 6) 主图比例 / 详情页 / 切片
+python scripts/confirm_workflow.py --source ".../浪清/<日期>" --skus ... --stage ratios
+python scripts/confirm_workflow.py --source ".../浪清/<日期>" --skus ... --stage detail --font "Alibaba PuHuiTi"
+python scripts/confirm_workflow.py --source ".../浪清/<日期>" --skus ... --stage slice
+```

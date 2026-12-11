@@ -31,9 +31,10 @@ from .models import (
     transition,
 )
 from .pipeline import Pipeline, publish, recover_inflight, scanner_loop
+from .project import cmd_project
 from .prompts import append_feedback
 from .review import make_server, STATUS_LABELS
-from .scanner import scan_once
+from .scanner import preflight_once, scan_once
 from .util import cleanup_cache, image_backend, now_iso
 
 
@@ -132,18 +133,66 @@ def cmd_models(cfg: Config) -> int:
     return 0
 
 
-def cmd_scan(cfg: Config) -> int:
+def cmd_scan(cfg: Config, projects: list[str] | None = None,
+             skus: list[str] | None = None) -> int:
     db.init_db(cfg)
     conn = db.connect(cfg)
     try:
-        summary = scan_once(cfg, conn)
+        summary = scan_once(cfg, conn, projects=projects, skus=skus)
     finally:
         conn.close()
     print(json.dumps(summary, ensure_ascii=False))
     return 0
 
 
-def cmd_once(cfg: Config, limit: int) -> int:
+PREFLIGHT_ERRORS = {
+    "model_too_few": "缺模特图",
+    "whole_missing": "缺整体图",
+    "detail_too_few": "缺细节图",
+    "clothing_too_few": "服装图总数不足",
+    "face_too_few": "缺人脸图",
+    "face_missing": "缺人脸图",
+    "task_type_unknown": "无法判断上装/下装/套装",
+}
+
+
+def cmd_preflight(cfg: Config, projects: list[str] | None = None,
+                  skus: list[str] | None = None) -> int:
+    rows = preflight_once(cfg, projects=projects, skus=skus)
+    if not rows:
+        print("没有找到可检查的货号")
+        return 0
+    print("项目\t日期\t类型\t货号\t模特\t整体\t细节\t合计\t人脸\t预计出图\t预计文本\t状态")
+    ready = total_images = total_text = 0
+    for row in rows:
+        if row["paused"]:
+            state = "已暂停"
+        elif row["ready"]:
+            state = "可跑"
+            ready += 1
+            total_images += row["estimated_image_calls"]
+            total_text += row["estimated_text_calls"]
+        else:
+            reasons = [PREFLIGHT_ERRORS.get(x, x) for x in row["errors"]]
+            if row["unknown_roles"]:
+                reasons.append("未知细节目录:" + "、".join(row["unknown_roles"]))
+            state = "缺: " + "、".join(reasons or ["未知原因"])
+        print(
+            f'{row["project"]}\t{row.get("date", "")}\t{row["task_type"]}\t{row["sku"]}\t'
+            f'{row["models"]}\t{row["whole"]}\t{row["detail"]}\t{row["total"]}\t'
+            f'{row["faces"]}\t{row["estimated_image_calls"]}\t'
+            f'{row["estimated_text_calls"]}\t{state}'
+        )
+    print(
+        f"\n可跑货号: {ready}/{len(rows)}；"
+        f"预计图片调用: {total_images}；预计文本调用: {total_text}"
+    )
+    return 0
+
+
+def cmd_once(cfg: Config, limit: int, projects: list[str] | None = None,
+             skus: list[str] | None = None,
+             task_ids: list[int] | None = None) -> int:
     removed = cleanup_cache(cfg.cache_dir)
     if removed:
         print(f"清理旧缓存 {removed} 个")
@@ -151,9 +200,12 @@ def cmd_once(cfg: Config, limit: int) -> int:
     conn = db.connect(cfg)
     try:
         recover_inflight(conn, cfg)
-        summary = scan_once(cfg, conn)
-        print("扫描:", json.dumps(summary, ensure_ascii=False))
-        pipeline = Pipeline(cfg)
+        if task_ids:
+            print("按任务 ID 运行，跳过扫描")
+        else:
+            summary = scan_once(cfg, conn, projects=projects, skus=skus)
+            print("扫描:", json.dumps(summary, ensure_ascii=False))
+        pipeline = Pipeline(cfg, projects=projects, skus=skus, task_ids=task_ids)
         seen: set[int] = set()
         idle_since = None
         while len(seen) < limit:
@@ -191,7 +243,9 @@ def _lan_ip() -> str:
         return "127.0.0.1"
 
 
-def cmd_serve(cfg: Config) -> int:
+def cmd_serve(cfg: Config, projects: list[str] | None = None,
+              skus: list[str] | None = None,
+              task_ids: list[int] | None = None) -> int:
     removed = cleanup_cache(cfg.cache_dir)
     if removed:
         print(f"清理旧缓存 {removed} 个")
@@ -203,13 +257,17 @@ def cmd_serve(cfg: Config) -> int:
         conn.close()
 
     stop = threading.Event()
-    scanner = threading.Thread(target=scanner_loop, args=(cfg, stop), daemon=True, name="scanner")
+    scanner = threading.Thread(
+        target=scanner_loop, args=(cfg, stop, projects, skus),
+        daemon=True, name="scanner",
+    )
     scanner.start()
 
     workers = []
     for i in range(cfg.concurrency):
         worker = threading.Thread(
-            target=Pipeline(cfg, stop).worker_loop, daemon=True, name=f"worker-{i + 1}"
+            target=Pipeline(cfg, stop, projects, skus, task_ids).worker_loop,
+            daemon=True, name=f"worker-{i + 1}",
         )
         worker.start()
         workers.append(worker)
@@ -222,6 +280,10 @@ def cmd_serve(cfg: Config) -> int:
     print("=" * 60)
     print("AI换图流水线已启动")
     print(f"素材根目录: {cfg.root}")
+    if projects:
+        print(f"限定项目: {', '.join(projects)}")
+    if skus:
+        print(f"限定货号: {', '.join(skus)}")
     print(f"出图模型: {cfg.image_model}  提示词/质检模型: {cfg.llm_model}")
     print(f"审核台: http://{ip}:{cfg.review_port}/?token={cfg.review_token}")
     print(f"本机:   http://127.0.0.1:{cfg.review_port}/?token={cfg.review_token}")
@@ -407,6 +469,13 @@ def cmd_task(cfg: Config, args) -> int:
         conn.close()
 
 
+def _add_scope_args(parser: argparse.ArgumentParser, with_task: bool = True) -> None:
+    parser.add_argument("--project", action="append", default=None, help="只处理指定项目，可重复")
+    parser.add_argument("--sku", action="append", default=None, help="只处理指定货号，可重复")
+    if with_task:
+        parser.add_argument("--task", action="append", type=int, default=None, help="只处理指定任务 ID，可重复")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m app", description="AI 换衣+换脸流水线")
     parser.add_argument("--config", help="配置文件路径（默认 config/config.json）")
@@ -416,14 +485,36 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("init-db")
     sub.add_parser("doctor")
     sub.add_parser("models")
-    sub.add_parser("scan")
+
+    scan = sub.add_parser("scan")
+    _add_scope_args(scan, with_task=False)
+
+    preflight = sub.add_parser("preflight")
+    _add_scope_args(preflight, with_task=False)
 
     once = sub.add_parser("once")
     once.add_argument("--limit", type=int, default=1)
+    _add_scope_args(once)
 
-    sub.add_parser("serve")
+    serve = sub.add_parser("serve")
+    _add_scope_args(serve)
+
     sub.add_parser("review")
     sub.add_parser("report")
+
+    project = sub.add_parser("project", help="项目级统一入口")
+    project.add_argument("action", choices=[
+        "list", "status", "stage", "scan", "prepare", "preflight",
+        "generate", "finalize", "publish", "run", "serve", "review",
+    ])
+    project.add_argument("--project", default=None, help="项目名或描述文件路径")
+    project.add_argument("--ids", default="", help="逗号分隔任务 ID")
+    project.add_argument("--workers", type=int, default=0)
+    project.add_argument("--out-dir", default="")
+    project.add_argument("--run-dir", default="")
+    project.add_argument("--force", action="store_true")
+    project.add_argument("--dry-run", action="store_true")
+    project.add_argument("--no-publish", action="store_true")
 
     deliver = sub.add_parser("deliver")
     deliver.add_argument("--project", action="append", default=None)
@@ -441,6 +532,35 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
+    if args.command == "project":
+        if args.action in ("serve", "review", "preflight"):
+            from .project import load_env_file, load_project
+            try:
+                project = load_project(args.project) if args.project else None
+            except FileNotFoundError as exc:
+                print(exc)
+                return 2
+            if project is None:
+                print(f"{args.action} 需要 --project <名字>")
+                return 2
+            load_env_file()
+            try:
+                cfg = project.config()
+            except FileNotFoundError as exc:
+                print(f"配置不存在: {exc}")
+                return 2
+            setup_logging(cfg, args.verbose)
+            if args.action == "review":
+                return cmd_review_only(cfg)
+            if args.action == "preflight":
+                return cmd_preflight(
+                    cfg,
+                    project.options.get("scan_projects"),
+                    project.options.get("scan_skus"),
+                )
+            return cmd_serve(cfg)
+        setup_logging(None, args.verbose)
+        return cmd_project(args)
     cfg = load_config(args.config)
     setup_logging(cfg, args.verbose)
 
@@ -451,11 +571,13 @@ def main(argv=None) -> int:
     if args.command == "models":
         return cmd_models(cfg)
     if args.command == "scan":
-        return cmd_scan(cfg)
+        return cmd_scan(cfg, args.project, args.sku)
+    if args.command == "preflight":
+        return cmd_preflight(cfg, args.project, args.sku)
     if args.command == "once":
-        return cmd_once(cfg, args.limit)
+        return cmd_once(cfg, args.limit, args.project, args.sku, args.task)
     if args.command == "serve":
-        return cmd_serve(cfg)
+        return cmd_serve(cfg, args.project, args.sku, args.task)
     if args.command == "deliver":
         return cmd_deliver(cfg, args.project, args.force, args.dry_run)
     if args.command == "review":

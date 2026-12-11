@@ -131,6 +131,15 @@ class Handler(BaseHTTPRequestHandler):
         if "[TASK:QC_JUDGE]" in text:
             return self._text_response(json.dumps(qc_payload(MODE == "qcfail"), ensure_ascii=False))
 
+        if "[TASK:WATERMARK_AUDIT]" in text:
+            content = (body.get("messages") or [{}])[0].get("content", [])
+            n = sum(
+                1 for item in content
+                if isinstance(item, dict) and item.get("type") == "image_url"
+            )
+            payload = [{"index": i, "has_watermark": i == 1} for i in range(1, n + 1)]
+            return self._text_response(json.dumps(payload, ensure_ascii=False))
+
         if MODE == "empty":
             return self._text_response("没有图片")
         return self._text_response(f"mock image\n\n![result](data:image/png;base64,{PNG_BASE64})")

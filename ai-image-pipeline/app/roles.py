@@ -50,14 +50,15 @@ def _whole_role(path: Path, index: int) -> str:
     return f"整体{index}"
 
 
-def _scan_part(base: Path, task_type: str, part: str) -> tuple[list[RoleImage], list[str]]:
-    """读 整体/ 和 细节/<角色>/；返回角色图片和未知目录名。"""
+def _scan_part(base: Path, task_type: str, part: str,
+               whole_name: str = WHOLE_DIR) -> tuple[list[RoleImage], list[str]]:
+    """读 整体/（或 白底图/）和 细节/<角色>/；返回角色图片和未知目录名。"""
     roles: list[RoleImage] = []
     unknown: list[str] = []
     if not base.is_dir():
         return roles, unknown
 
-    whole_dir = base / WHOLE_DIR
+    whole_dir = base / whole_name
     for idx, path in enumerate(list_images(whole_dir), start=1):
         roles.append(RoleImage(task_type, part, "整体", _whole_role(path, idx), str(path)))
 
@@ -101,6 +102,54 @@ def balance_details(details: list[dict], limit: int, parts: list[str]) -> list[d
         if not progressed:
             break
     return picked
+
+
+def _part_has_images(part_dir: Path) -> bool:
+    if list_images(part_dir / "白底图"):
+        return True
+    detail = part_dir / DETAIL_DIR
+    if detail.is_dir():
+        for child in detail.iterdir():
+            if child.is_dir() and not is_ignored(child.name) and list_images(child):
+                return True
+    return False
+
+
+def detect_task_type(clothing_dir: Path) -> str | None:
+    """新目录：按上装/下装是否有白底图或细节图判断任务类型。"""
+    top = _part_has_images(clothing_dir / "上装")
+    bottom = _part_has_images(clothing_dir / "下装")
+    if top and bottom:
+        return SET
+    if top:
+        return TOP
+    if bottom:
+        return BOTTOM
+    return None
+
+
+def scan_roles_project_date(sku_dir: Path) -> tuple[list[RoleImage], list[str], str | None]:
+    """新目录：项目/日期/货号/{衣服图/{上装,下装,上身效果},模特图}。"""
+    base = sku_dir / CLOTHING_DIR
+    task_type = detect_task_type(base)
+    if task_type is None:
+        return [], [], None
+
+    roles: list[RoleImage] = []
+    unknown: list[str] = []
+    for part in (TOP, BOTTOM):
+        part_dir = base / part
+        if not part_dir.is_dir():
+            continue
+        got, bad = _scan_part(part_dir, task_type, part, whole_name="白底图")
+        roles.extend(got)
+        unknown.extend(f"{part}/{name}" for name in bad)
+
+    effect = base / "上身效果"
+    for idx, path in enumerate(list_images(effect), start=1):
+        part = TOP if task_type == SET else task_type
+        roles.append(RoleImage(task_type, part, "整体", "上身效果", str(path)))
+    return roles, unknown, task_type
 
 
 def scan_roles(sku_dir: Path, task_type: str) -> tuple[list[RoleImage], list[str]]:

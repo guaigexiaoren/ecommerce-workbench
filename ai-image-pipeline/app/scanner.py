@@ -9,8 +9,9 @@ from . import db
 from .config import Config
 from .models import make_task_key
 from .roles import (
-    FACE_DIR, MODEL_DIR, PAUSE_FILE, TASK_TYPES,
-    check_counts, counts, model_images, scan_roles, sort_roles,
+    AI_DIR, CLOTHING_DIR, FACE_DIR, MODEL_DIR, PAUSE_FILE, TASK_TYPES,
+    check_counts, counts, model_images, scan_roles, scan_roles_project_date,
+    sort_roles,
 )
 from .util import is_ignored, list_images, natural_key
 
@@ -31,8 +32,237 @@ def _alert(conn, kind: str, project: str, sku: str | None, detail: str, summary:
         summary["alerts"] += 1
 
 
-def scan_once(cfg: Config, conn) -> dict:
+def _fixed_face_dir(cfg: Config, project: str, project_dir: Path) -> Path:
+    """新目录：人脸在 固定资料库/人脸库/<项目名>人脸图/。"""
+    if cfg.layout == "project_date" and cfg.fixed_library:
+        return Path(cfg.fixed_library) / "人脸库" / f"{project}人脸图"
+    return project_dir / FACE_DIR
+
+
+def _iter_sku_dirs(project_dir: Path):
+    """新目录：项目/日期/货号；也兼容项目/货号。"""
+    for child in sorted(project_dir.iterdir(), key=lambda p: natural_key(p.name)):
+        if not child.is_dir() or is_ignored(child.name):
+            continue
+        if (child / MODEL_DIR).is_dir() or (child / CLOTHING_DIR).is_dir():
+            yield child
+            continue
+        for sku_dir in sorted(child.iterdir(), key=lambda p: natural_key(p.name)):
+            if not sku_dir.is_dir() or is_ignored(sku_dir.name):
+                continue
+            if (sku_dir / MODEL_DIR).is_dir() or (sku_dir / CLOTHING_DIR).is_dir():
+                yield sku_dir
+
+
+def _ensure_ai_dirs(sku_dir: Path) -> None:
+    for name in ("成功对比图", "人工审核", "需二次调整", "确认图"):
+        (sku_dir / AI_DIR / name).mkdir(parents=True, exist_ok=True)
+
+
+def _scan_once_project_date(cfg: Config, conn,
+                            projects: list[str] | None = None,
+                            skus: list[str] | None = None) -> dict:
+    """新目录扫描：项目/日期/货号/{模特图,衣服图,AI成品}。"""
     root = Path(cfg.root)
+    project_filter = set(projects or [])
+    sku_filter = set(skus or [])
+    summary = {"projects": 0, "skus": 0, "created": 0, "skipped": 0, "alerts": 0}
+
+    if not root.is_dir():
+        _alert(conn, "nas_down", "", None, f"根目录不可访问: {root}", summary)
+        conn.commit()
+        return summary
+
+    now = time.time()
+    for project_dir in sorted(root.iterdir(), key=lambda p: natural_key(p.name)):
+        if not project_dir.is_dir() or is_ignored(project_dir.name):
+            continue
+        project = project_dir.name
+        if project_filter and project not in project_filter:
+            continue
+        summary["projects"] += 1
+
+        face_dir = _fixed_face_dir(cfg, project, project_dir)
+        faces = select_faces(face_dir)
+        if not faces:
+            _alert(conn, "face_missing", project, None, f"{face_dir}/ 没有图片", summary)
+            continue
+        if len(faces) < cfg.min_face_images:
+            _alert(
+                conn, "face_too_few", project, None,
+                f"{face_dir}/ 只有 {len(faces)} 张，至少需要 {cfg.min_face_images} 张",
+                summary,
+            )
+            continue
+        if len(faces) > 1:
+            _alert(
+                conn, "face_multiple", project, None,
+                f"{face_dir}/ 有 {len(faces)} 张；逻辑上只应放一张，当前用第一张: "
+                + "、".join(p.name for p in faces[:5]),
+                summary,
+            )
+        face_hashes = [db.get_or_create_hash(conn, p, "face") for p in faces]
+
+        for sku_dir in _iter_sku_dirs(project_dir):
+            sku = sku_dir.name
+            date = "" if sku_dir.parent == project_dir else sku_dir.parent.name
+            if sku_filter and sku not in sku_filter:
+                continue
+            if (sku_dir / PAUSE_FILE).exists():
+                summary["skipped"] += 1
+                continue
+
+            models = model_images(sku_dir)
+            if not models:
+                _alert(conn, "model_missing", project, sku,
+                       f"{sku_dir}/{MODEL_DIR}/ 没有图片", summary)
+                continue
+
+            roles, unknown, task_type = scan_roles_project_date(sku_dir)
+            if unknown:
+                _alert(conn, "unknown_role", project, sku, "、".join(unknown), summary)
+            if task_type is None:
+                _alert(conn, "task_type_unknown", project, sku,
+                       "上装/下装都没有白底图或细节图", summary)
+                continue
+
+            c = counts(roles)
+            errors = check_counts(cfg, roles, len(models), len(faces))
+            if errors:
+                for err in errors:
+                    _alert(
+                        conn, err, project, sku,
+                        f"整体={c['whole']} 细节={c['detail']} 合计={c['total']} "
+                        f"模特={len(models)} 人脸={len(faces)}",
+                        summary,
+                    )
+                continue
+
+            inputs = [Path(r.path) for r in roles] + models + faces
+            if any(now - p.stat().st_mtime < cfg.settle_seconds for p in inputs):
+                summary["skipped"] += 1
+                continue
+
+            for role in roles:
+                role.sha256 = db.get_or_create_hash(conn, role.path, "clothing")
+            model_hashes = {str(p): db.get_or_create_hash(conn, p, "model") for p in models}
+            ordered = sort_roles(roles)
+            clothing_paths = [r.path for r in ordered]
+            clothing_hashes = [r.sha256 for r in ordered]
+            clothing_roles = [r.as_dict() for r in ordered]
+
+            _ensure_ai_dirs(sku_dir)
+            summary["skus"] += 1
+            for model in models:
+                model_hash = model_hashes[str(model)]
+                task_key = make_task_key(
+                    project, sku, task_type, face_hashes, model_hash,
+                    clothing_roles,
+                    generation_mode=cfg.generation_mode,
+                    prompt_version=cfg.prompt_version,
+                )
+                exists = conn.execute(
+                    "SELECT 1 FROM tasks WHERE task_key=?", (task_key,)
+                ).fetchone()
+                if exists:
+                    summary["skipped"] += 1
+                    continue
+                db.insert_task(
+                    conn,
+                    task_key=task_key,
+                    project=project,
+                    sku=sku,
+                    model_path=str(model),
+                    model_hash=model_hash,
+                    face_path=str(faces[0]),
+                    face_hash=face_hashes[0],
+                    face_paths=[str(p) for p in faces],
+                    face_hashes=face_hashes,
+                    clothing_paths=clothing_paths,
+                    clothing_hashes=clothing_hashes,
+                    task_type=task_type,
+                    clothing_roles=clothing_roles,
+                    generation_mode=cfg.generation_mode,
+                    prompt_version=cfg.prompt_version,
+                )
+                summary["created"] += 1
+                log.info(
+                    "新任务 %s/%s/%s/%s/%s key=%s",
+                    project, date, task_type, sku, model.name, task_key,
+                )
+
+    conn.commit()
+    if summary["created"]:
+        log.info("扫描完成: %s", summary)
+    return summary
+
+
+def _preflight_project_date(cfg: Config,
+                            projects: list[str] | None = None,
+                            skus: list[str] | None = None) -> list[dict]:
+    root = Path(cfg.root)
+    project_filter = set(projects or [])
+    sku_filter = set(skus or [])
+    rows: list[dict] = []
+    if not root.is_dir():
+        return rows
+
+    for project_dir in sorted(root.iterdir(), key=lambda p: natural_key(p.name)):
+        if not project_dir.is_dir() or is_ignored(project_dir.name):
+            continue
+        project = project_dir.name
+        if project_filter and project not in project_filter:
+            continue
+        face_dir = _fixed_face_dir(cfg, project, project_dir)
+        faces = select_faces(face_dir)
+        for sku_dir in _iter_sku_dirs(project_dir):
+            sku = sku_dir.name
+            date = "" if sku_dir.parent == project_dir else sku_dir.parent.name
+            if sku_filter and sku not in sku_filter:
+                continue
+            models = model_images(sku_dir)
+            roles, unknown, task_type = scan_roles_project_date(sku_dir)
+            c = counts(roles)
+            errors = check_counts(cfg, roles, len(models), len(faces))
+            if not faces:
+                errors.append("face_missing")
+            if task_type is None:
+                errors.append("task_type_unknown")
+            paused = (sku_dir / PAUSE_FILE).exists()
+            ready = bool(models) and not errors and not paused
+            rows.append({
+                "project": project,
+                "date": "" if sku_dir.parent == project_dir else sku_dir.parent.name,
+                "task_type": task_type or "未判定",
+                "sku": sku,
+                "models": len(models),
+                "whole": c["whole"],
+                "detail": c["detail"],
+                "total": c["total"],
+                "faces": len(faces),
+                "estimated_image_calls": len(models) if ready else 0,
+                "estimated_text_calls": len(models) * 3 if ready else 0,
+                "paused": paused,
+                "errors": errors,
+                "unknown_roles": unknown,
+                "ready": ready,
+            })
+    return rows
+
+
+def scan_once(cfg: Config, conn, projects: list[str] | None = None,
+              skus: list[str] | None = None) -> dict:
+    if cfg.layout == "project_date":
+        return _scan_once_project_date(cfg, conn, projects, skus)
+    return _scan_once_legacy(cfg, conn, projects, skus)
+
+
+def _scan_once_legacy(cfg: Config, conn, projects: list[str] | None = None,
+                      skus: list[str] | None = None) -> dict:
+    """扫描任务组；projects/skus 非空时只处理指定范围。"""
+    root = Path(cfg.root)
+    project_filter = set(projects or [])
+    sku_filter = set(skus or [])
     summary = {"projects": 0, "skus": 0, "created": 0, "skipped": 0, "alerts": 0}
 
     if not root.is_dir():
@@ -45,8 +275,10 @@ def scan_once(cfg: Config, conn) -> dict:
     for project_dir in sorted(root.iterdir(), key=lambda p: natural_key(p.name)):
         if not project_dir.is_dir() or is_ignored(project_dir.name):
             continue
-        summary["projects"] += 1
         project = project_dir.name
+        if project_filter and project not in project_filter:
+            continue
+        summary["projects"] += 1
 
         faces = select_faces(project_dir / FACE_DIR)
         if not faces:
@@ -78,6 +310,8 @@ def scan_once(cfg: Config, conn) -> dict:
                 if not sku_dir.is_dir() or is_ignored(sku_dir.name):
                     continue
                 sku = sku_dir.name
+                if sku_filter and sku not in sku_filter:
+                    continue
 
                 if (sku_dir / PAUSE_FILE).exists():
                     summary["skipped"] += 1
@@ -164,3 +398,62 @@ def scan_once(cfg: Config, conn) -> dict:
     if summary["created"]:
         log.info("扫描完成: %s", summary)
     return summary
+
+
+def preflight_once(cfg: Config, projects: list[str] | None = None,
+                   skus: list[str] | None = None) -> list[dict]:
+    if cfg.layout == "project_date":
+        return _preflight_project_date(cfg, projects, skus)
+    return _preflight_legacy(cfg, projects, skus)
+
+
+def _preflight_legacy(cfg: Config, projects: list[str] | None = None,
+                      skus: list[str] | None = None) -> list[dict]:
+    """只检查素材是否齐全、预计付费调用；不建任务、不调用模型。"""
+    root = Path(cfg.root)
+    project_filter = set(projects or [])
+    sku_filter = set(skus or [])
+    rows: list[dict] = []
+    if not root.is_dir():
+        return rows
+
+    for project_dir in sorted(root.iterdir(), key=lambda p: natural_key(p.name)):
+        if not project_dir.is_dir() or is_ignored(project_dir.name):
+            continue
+        project = project_dir.name
+        if project_filter and project not in project_filter:
+            continue
+        faces = select_faces(project_dir / FACE_DIR)
+        for task_type in TASK_TYPES:
+            type_dir = project_dir / task_type
+            if not type_dir.is_dir():
+                continue
+            for sku_dir in sorted(type_dir.iterdir(), key=lambda p: natural_key(p.name)):
+                if not sku_dir.is_dir() or is_ignored(sku_dir.name):
+                    continue
+                sku = sku_dir.name
+                if sku_filter and sku not in sku_filter:
+                    continue
+                models = model_images(sku_dir)
+                roles, unknown = scan_roles(sku_dir, task_type)
+                c = counts(roles)
+                errors = check_counts(cfg, roles, len(models), len(faces))
+                paused = (sku_dir / PAUSE_FILE).exists()
+                ready = bool(models) and not errors and not paused
+                rows.append({
+                    "project": project,
+                    "task_type": task_type,
+                    "sku": sku,
+                    "models": len(models),
+                    "whole": c["whole"],
+                    "detail": c["detail"],
+                    "total": c["total"],
+                    "faces": len(faces),
+                    "estimated_image_calls": len(models) if ready else 0,
+                    "estimated_text_calls": len(models) * 3 if ready else 0,
+                    "paused": paused,
+                    "errors": errors,
+                    "unknown_roles": unknown,
+                    "ready": ready,
+                })
+    return rows
