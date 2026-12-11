@@ -33,9 +33,10 @@ def _alert(conn, kind: str, project: str, sku: str | None, detail: str, summary:
 
 
 def _fixed_face_dir(cfg: Config, project: str, project_dir: Path) -> Path:
-    """新目录：人脸在 固定资料库/人脸库/<项目名>人脸图/。"""
+    """新目录：人脸在 固定资料库/人脸库/<名字>人脸图/。"""
     if cfg.layout == "project_date" and cfg.fixed_library:
-        return Path(cfg.fixed_library) / "人脸库" / f"{project}人脸图"
+        name = cfg.face_name or project
+        return Path(cfg.fixed_library) / "人脸库" / f"{name}人脸图"
     return project_dir / FACE_DIR
 
 

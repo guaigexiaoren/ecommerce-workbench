@@ -1,9 +1,9 @@
 {
-  "name": "junjun",
+  "name": "example-face-only",
   "mode": "face_only",
-  "config": "run/project_junjun/config.json",
-  "source": "/Volumes/AI作图/内部项目/AI 项目/君君待生成款式图",
-  "run_dir": "run/projects/junjun",
+  "config": "run/project_example_face_only/config.json",
+  "source": "/Volumes/AI作图/内部项目/AI 项目/示例项目",
+  "run_dir": "run/projects/example-face-only",
   "review": {
     "port": 8790
   },

@@ -130,7 +130,10 @@ def load_project(name_or_path: str | os.PathLike) -> Project:
 
 
 def list_projects() -> int:
-    files = sorted(PROJECTS_DIR.glob("*.json"))
+    files = sorted(
+        p for p in PROJECTS_DIR.glob("*.json")
+        if not p.name.endswith(".config.json")
+    )
     if not files:
         print(f"没有项目配置：{PROJECTS_DIR}")
         return 0

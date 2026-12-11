@@ -74,6 +74,26 @@ class NewLayoutTest(unittest.TestCase):
             finally:
                 conn.close()
 
+    def test_face_name_override(self):
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            root = base / "素材"
+            build_new_tree(root, project="君君项目", date="12月11", sku="货号1")
+            face_src = root / "固定资料库" / "人脸库" / "君君项目人脸图"
+            face_dst = root / "固定资料库" / "人脸库" / "君君人脸图"
+            face_src.rename(face_dst)
+            cfg = self._cfg(base, root)
+            cfg.face_name = "君君"
+            db.init_db(cfg)
+            conn = db.connect(cfg)
+            try:
+                summary = scan_once(cfg, conn, projects=["君君项目"])
+                self.assertEqual(summary["created"], 1)
+                task = conn.execute("SELECT face_path FROM tasks").fetchone()
+                self.assertIn("君君人脸图", task["face_path"])
+            finally:
+                conn.close()
+
     def test_detect_top_only_and_bottom_only(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)

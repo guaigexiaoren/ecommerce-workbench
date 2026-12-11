@@ -56,6 +56,7 @@ class Config:
     nas_dir: str = ""
     layout: str = "legacy"
     fixed_library: str = ""
+    face_name: str = ""
     face_angle_mode: str = "bucket"
     face_policy: str = "real_front"
     try_variant_a: bool = True
@@ -145,6 +146,7 @@ def load_config(path: str | os.PathLike | None = None) -> Config:
         nas_dir=str(raw.get("nas_dir", "")).strip(),
         layout=str(raw.get("layout", "legacy")).strip() or "legacy",
         fixed_library=str(raw.get("fixed_library", "")).strip(),
+        face_name=str(raw.get("face_name", "")).strip(),
         face_angle_mode=str(raw.get("face_angle_mode", "bucket")).strip() or "bucket",
         face_policy=str(raw.get("face_policy", "real_front")).strip() or "real_front",
         try_variant_a=bool(raw.get("try_variant_a", True)),

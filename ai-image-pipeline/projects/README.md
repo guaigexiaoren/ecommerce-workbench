@@ -45,6 +45,7 @@ cd ai-image-pipeline
 | `source` | NAS 源项目根目录 |
 | `run_dir` | 项目运行目录，默认 `run/projects/<name>` |
 | `review.port` | 该项目的审核台端口；每个项目要不同 |
+| `face_name` | 人脸库目录名前缀；项目目录名和人脸目录名不一致时用（如 `君君项目` → `君君人脸图` 填 `君君`） |
 | `options.face_python` | 人脸流程用的 Python，默认 `~/.venvs/ai-image-pipeline/bin/python` |
 | `options.stage` | 传给 `stage_project.py` 的参数 |
 | `options.scan_projects` / `scan_skus` / `scan_dates` | 限定扫描的项目/货号/日期 |
@@ -81,6 +82,7 @@ AI 项目/
 {
   "layout": "project_date",
   "fixed_library": "/Volumes/AI作图/内部项目/AI 项目/固定资料库",
+  "face_name": "君君",
   "min_face_images": 1
 }
 ```
