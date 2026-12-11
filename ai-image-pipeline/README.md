@@ -187,6 +187,8 @@ cd ai-image-pipeline
 
 ### 4.1 项目统一入口（推荐）
 
+本机统一用 `./scripts/py.sh`（固定 `~/.venvs/ai-image-pipeline`，任何 worktree 都能用），把下面的 `python` 换成 `./scripts/py.sh` 即可。
+
 每个项目一份 `projects/<名字>.json`，所有操作都带 `--project`，不再各记一套脚本：
 
 ```bash

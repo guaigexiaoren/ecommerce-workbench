@@ -1,28 +1,30 @@
 # 项目配置
 
+本机统一用 `./scripts/py.sh`，它固定使用 `~/.venvs/ai-image-pipeline`，任何 worktree 都一样，不需要再进 `.venv-face`。
+
 每个项目一份 `<名字>.json`。所有项目命令都通过同一入口：
 
 ```bash
 cd ai-image-pipeline
 
-python -m app project list
-python -m app project status  --project 12.8
-python -m app project stage   --project 12.8 --force
-python -m app project scan    --project 12.8
-python -m app project prepare --project 12.8
-python -m app project generate --project 12.8 --ids 1,2,3
-python -m app project finalize --project 12.8 --ids 1,2,3
-python -m app project publish  --project 12.8 --ids 1,2,3
+./scripts/py.sh -m app project list
+./scripts/py.sh -m app project status  --project 12.8
+./scripts/py.sh -m app project stage   --project 12.8 --force
+./scripts/py.sh -m app project scan    --project 12.8
+./scripts/py.sh -m app project prepare --project 12.8
+./scripts/py.sh -m app project generate --project 12.8 --ids 1,2,3
+./scripts/py.sh -m app project finalize --project 12.8 --ids 1,2,3
+./scripts/py.sh -m app project publish  --project 12.8 --ids 1,2,3
 
 # 一步跑完 generate → finalize → publish
-python -m app project run --project 12.8 --ids 1,2,3
+./scripts/py.sh -m app project run --project 12.8 --ids 1,2,3
 ```
 
 每个项目独立进程、独立端口：
 
 ```bash
-python -m app project serve  --project 12.8
-python -m app project review --project 12.8
+./scripts/py.sh -m app project serve  --project 12.8
+./scripts/py.sh -m app project review --project 12.8
 ```
 
 ## 模式
@@ -43,7 +45,7 @@ python -m app project review --project 12.8
 | `source` | NAS 源项目根目录 |
 | `run_dir` | 项目运行目录，默认 `run/projects/<name>` |
 | `review.port` | 该项目的审核台端口；每个项目要不同 |
-| `options.face_python` | 人脸流程用的 Python，默认 `.venv-face/bin/python` |
+| `options.face_python` | 人脸流程用的 Python，默认 `~/.venvs/ai-image-pipeline/bin/python` |
 | `options.stage` | 传给 `stage_project.py` 的参数 |
 | `options.prepare` | 传给 `prepare_tasks.py` 的参数 |
 | `options.generate` | 传给 `run_front_only_batch.py` 的参数 |
@@ -92,7 +94,7 @@ AI 项目/
 水印审计（先文本检查，只有 flagged 才进 `需二次调整/` 付图片编辑费）：
 
 ```bash
-python scripts/confirm_workflow.py \
+./scripts/py.sh scripts/confirm_workflow.py \
   --source "/Volumes/AI作图/内部项目/AI 项目/浪清/12.8测试" \
   --skus DA244q43205p --stage watermark-audit \
   --config run/projects/langqing/config.json
@@ -106,11 +108,11 @@ python scripts/confirm_workflow.py \
 详情页/主图比例：
 
 ```bash
-python scripts/confirm_workflow.py \
+./scripts/py.sh scripts/confirm_workflow.py \
   --source "/Volumes/AI作图/内部项目/AI 项目/浪清/12.8测试" \
   --skus DA244q43205p --stage detail --font "Alibaba PuHuiTi"
 
-python scripts/confirm_workflow.py \
+./scripts/py.sh scripts/confirm_workflow.py \
   --source "/Volumes/AI作图/内部项目/AI 项目/浪清/12.8测试" \
   --skus DA244q43205p --stage ratios
 ```
@@ -121,11 +123,11 @@ python scripts/confirm_workflow.py \
 
 ```bash
 # 1) 换衣：只生成衣服/姿势/背景，不换脸
-python -m app project generate --project langqing --ids 1,2,3
+./scripts/py.sh -m app project generate --project langqing --ids 1,2,3
 # 2) 本地换脸 + 最终 QC
-python -m app project finalize --project langqing --ids 1,2,3
+./scripts/py.sh -m app project finalize --project langqing --ids 1,2,3
 # 3) 写回货号 AI成品：pass -> 成功对比图；manual/skip_face/qc_unknown -> 人工审核
-python -m app project publish  --project langqing --ids 1,2,3
+./scripts/py.sh -m app project publish  --project langqing --ids 1,2,3
 # 停，等人工审核
 ```
 
@@ -133,13 +135,13 @@ python -m app project publish  --project langqing --ids 1,2,3
 
 ```bash
 # 4) 可选：水印审计，只把 flagged 图放进 需二次调整/
-python scripts/confirm_workflow.py --source ".../浪清/<日期>" --skus ... \
+./scripts/py.sh scripts/confirm_workflow.py --source ".../浪清/<日期>" --skus ... \
   --stage watermark-audit --config run/projects/langqing/config.json
 # 5) 处理 需二次调整/（去水印、换人脸）
-python scripts/confirm_workflow.py --source ".../浪清/<日期>" --skus ... \
+./scripts/py.sh scripts/confirm_workflow.py --source ".../浪清/<日期>" --skus ... \
   --stage second --config run/projects/langqing/config.json
 # 6) 主图比例 / 详情页 / 切片
-python scripts/confirm_workflow.py --source ".../浪清/<日期>" --skus ... --stage ratios
-python scripts/confirm_workflow.py --source ".../浪清/<日期>" --skus ... --stage detail --font "Alibaba PuHuiTi"
-python scripts/confirm_workflow.py --source ".../浪清/<日期>" --skus ... --stage slice
+./scripts/py.sh scripts/confirm_workflow.py --source ".../浪清/<日期>" --skus ... --stage ratios
+./scripts/py.sh scripts/confirm_workflow.py --source ".../浪清/<日期>" --skus ... --stage detail --font "Alibaba PuHuiTi"
+./scripts/py.sh scripts/confirm_workflow.py --source ".../浪清/<日期>" --skus ... --stage slice
 ```

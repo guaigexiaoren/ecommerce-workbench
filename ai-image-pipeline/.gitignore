@@ -4,6 +4,7 @@ __pycache__/
 .DS_Store
 config/config.json
 .venv/
+.venv-face/
 venv/
 *.log
 测试/

@@ -9,7 +9,7 @@
     "port": 8791
   },
   "options": {
-    "face_python": ".venv-face/bin/python",
+    "face_python": "~/.venvs/ai-image-pipeline/bin/python",
     "scan_projects": ["浪清"],
     "scan_skus": ["DA244q43205p"],
     "prepare": {

@@ -8,7 +8,7 @@
     "port": 8788
   },
   "options": {
-    "face_python": ".venv-face/bin/python",
+    "face_python": "~/.venvs/ai-image-pipeline/bin/python",
     "stage": {
       "project_name": "浪清待生成款式图",
       "front_only": false,

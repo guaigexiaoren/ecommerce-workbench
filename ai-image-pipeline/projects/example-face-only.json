@@ -8,7 +8,7 @@
     "port": 8790
   },
   "options": {
-    "face_python": ".venv-face/bin/python",
+    "face_python": "~/.venvs/ai-image-pipeline/bin/python",
     "face_only": {
       "workers": 2,
       "out_name": "已换脸"
