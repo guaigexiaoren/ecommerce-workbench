@@ -7,7 +7,7 @@ from pathlib import Path
 
 from helpers import write_png
 
-from app.detail_info import read_detail_info
+from app.detail_info import _media_path, read_detail_info
 
 
 def make_xlsx(path: Path, image: bytes | None = None) -> None:
@@ -77,6 +77,16 @@ class DetailInfoTest(unittest.TestCase):
             self.assertEqual(info.size_images[0][1], "png")
             self.assertEqual(info.size_labels, ["尺寸图_1（截图）"])
             self.assertFalse(info.warnings)
+
+    def test_media_path_normalizes_relative_target(self):
+        self.assertEqual(
+            _media_path("xl/drawings", "../media/image1.png"),
+            "xl/media/image1.png",
+        )
+        self.assertEqual(
+            _media_path("xl", "media/image1.png"),
+            "xl/media/image1.png",
+        )
 
     def test_missing_file_is_empty(self):
         info = read_detail_info("/no/such/详情页信息.xlsx")

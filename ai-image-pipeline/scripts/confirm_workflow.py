@@ -2,7 +2,7 @@
 """确认图工作流：需二次调整 → 确认图 → 套比例 → 详情页。
 
 默认只做前两个阶段；详情页用 --stage detail。
-用 .venv-face/bin/python 运行（需要 PIL / insightface / Photoshop）。
+用 ./scripts/py.sh 运行（需要 PIL / insightface / Photoshop）。
 """
 from __future__ import annotations
 
@@ -45,6 +45,7 @@ WATERMARK_PROMPT = (
     "unchanged. Output one photorealistic image."
 )
 DETAIL_TEMPLATE = PSD_ROOT / "详情页" / "浪清详情页(模板).psd"
+DETAIL_TEMPLATE_OVERRIDE: Path | None = None
 DETAIL_HIDE = [
     "首屏1",
     "白底1", "白底2", "白底3", "白底4", "白底5", "白底6",
@@ -180,10 +181,12 @@ def run_watermark(config: Path, source: Path, out: Path, primary: str) -> dict:
     return run_image_edit(config, source, out, primary, WATERMARK_PROMPT, "watermark_remove")
 
 
-def run_swap(config: Path, sku: str, stem: str, source: Path, out: Path) -> dict:
+def run_swap(config: Path, sku: str, stem: str, source: Path, out: Path,
+             project: str = "") -> dict:
     cmd = [
         sys.executable, str(ROOT / "scripts" / "swap_one.py"),
         "--config", str(config), "--stem", stem, "--sku", sku,
+        "--project", project,
         "--image", str(source), "--out", str(out),
     ]
     proc = _run(cmd)
@@ -277,7 +280,15 @@ def _second_one(sku_dir: Path, path: Path, actions, config: Path, cfg,
         if ok and "换人脸" in actions:
             face_dir = work / f"{stem}_face"
             face_dir.mkdir(parents=True, exist_ok=True)
-            step = run_swap(config, sku_dir.name, stem, current, face_dir / "face.jpg")
+            try:
+                project = sku_dir.resolve().relative_to(
+                    Path(cfg.root).resolve()
+                ).parts[0]
+            except (ValueError, IndexError):
+                project = sku_dir.parent.name
+            step = run_swap(
+                config, sku_dir.name, stem, current, face_dir / "face.jpg", project,
+            )
             info["steps"].append({"action": "换人脸", **step})
             if not step["ok"]:
                 ok = False
@@ -328,7 +339,7 @@ def second_adjust(source: Path, config: Path, skus, dry_run: bool,
                 count["note"] += 1
                 continue
             jobs.append((sku_dir, path, parsed[1]))
-        if notes:
+        if notes and not dry_run:
             notes_path = second / "备注.txt"
             existing = set(notes_path.read_text(encoding="utf-8").splitlines()) \
                 if notes_path.is_file() else set()
@@ -475,7 +486,7 @@ def _prune_ratio_variants(out_dir: Path, chosen: dict, sku: str, ratio: str):
         return
     for p in out_dir.glob("*.jpg"):
         stem = p.name.split("_AI", 1)[0]
-        if stem not in chosen or p.name != chosen[stem]:
+        if stem not in chosen or p.stem != Path(chosen[stem]).stem:
             dst_dir = Path("run") / "confirm_work" / "ratio_obsolete" / sku / ratio
             dst_dir.mkdir(parents=True, exist_ok=True)
             dst = dst_dir / p.name
@@ -682,7 +693,23 @@ def slice_all(source: Path, skus, dry_run: bool, force: bool):
         print(f"{sku_dir.name}: 切片 -> {out_dir} (15)")
 
 
-def detail(source: Path, skus, dry_run: bool, force: bool, font: str = DEFAULT_FONT):
+def _project_name(source: Path) -> str:
+    # 新结构 source 是日期目录（名字通常带数字），项目名在上一层。
+    return source.parent.name if re.search(r"\d", source.name) else source.name
+
+
+def detail(source: Path, skus, dry_run: bool, force: bool,
+           font: str = DEFAULT_FONT, project: str = ""):
+    global DETAIL_TEMPLATE
+    if DETAIL_TEMPLATE_OVERRIDE is None:
+        name = project or _project_name(source)
+        for candidate_name in dict.fromkeys((name, name.removesuffix("项目"))):
+            candidate = PSD_ROOT / "详情页" / f"{candidate_name}详情页(模板).psd"
+            if candidate.is_file():
+                DETAIL_TEMPLATE = candidate
+                break
+        else:
+            print(f"提示: 未找到项目详情页模板，使用 {DETAIL_TEMPLATE}", flush=True)
     work_root = Path("run") / "confirm_work"
     bg_path = None if dry_run else ensure_detail_bg(work_root, force)
     for sku_dir in sorted(source.iterdir()):
@@ -807,7 +834,7 @@ def detail(source: Path, skus, dry_run: bool, force: bool, font: str = DEFAULT_F
 
 
 def main() -> int:
-    global DETAIL_TEMPLATE
+    global DETAIL_TEMPLATE, DETAIL_TEMPLATE_OVERRIDE
     parser = argparse.ArgumentParser()
     parser.add_argument("--source", required=True)
     parser.add_argument("--config", default="", help="换衣/去水印阶段需要；详情页/比例阶段不需要")
@@ -818,7 +845,9 @@ def main() -> int:
     parser.add_argument("--include-review", action="store_true",
                         help="水印审计也检查 AI成品/人工审核/")
     parser.add_argument("--detail-template", default="",
-                        help="覆盖详情页 PSD；默认固定资料库/详情页/浪清详情页(模板).psd")
+                        help="覆盖详情页 PSD；默认按项目名从 固定资料库/详情页/ 查找")
+    parser.add_argument("--project", default="",
+                        help="项目名；详情页模板默认从 source 路径推断")
     parser.add_argument("--font", default=DEFAULT_FONT,
                         help="详情页文字字体；默认 Alibaba PuHuiTi")
     parser.add_argument("--dry-run", action="store_true")
@@ -828,6 +857,7 @@ def main() -> int:
     load_env()
     if args.detail_template:
         DETAIL_TEMPLATE = Path(args.detail_template).expanduser().resolve()
+        DETAIL_TEMPLATE_OVERRIDE = DETAIL_TEMPLATE
     source = Path(args.source)
     skus = None if args.skus.strip().lower() == "all" else {s.strip() for s in args.skus.split(",")}
     if args.stage in ("watermark-audit", "all"):
@@ -852,7 +882,7 @@ def main() -> int:
     if args.stage in ("ratios", "all"):
         ratios(source, skus, args.dry_run, args.force)
     if args.stage in ("detail", "all"):
-        detail(source, skus, args.dry_run, args.force, args.font)
+        detail(source, skus, args.dry_run, args.force, args.font, args.project)
     if args.stage in ("slice", "all"):
         slice_all(source, skus, args.dry_run, args.force)
     return 0

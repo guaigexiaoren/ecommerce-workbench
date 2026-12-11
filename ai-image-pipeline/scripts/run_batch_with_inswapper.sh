@@ -22,8 +22,9 @@ WORKERS="${4:-5}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-if [ ! -x .venv-face/bin/python ]; then
-  echo "缺少 .venv-face/bin/python，先建环境并装 insightface" >&2
+PY="${AI_PIPELINE_PYTHON:-$HOME/.venvs/ai-image-pipeline/bin/python}"
+if [ ! -x "$PY" ]; then
+  echo "缺少 Python 环境: $PY（需要 insightface/cv2）" >&2
   exit 2
 fi
 
@@ -33,7 +34,7 @@ set +a
 
 if [ "${SKIP_BATCH:-0}" != "1" ]; then
   echo "== 1/2 换衣批次：$OUT"
-  python3 scripts/run_front_only_batch.py \
+  "$PY" scripts/run_front_only_batch.py \
     --config "$CONFIG" --ids "$IDS" --out-dir "$OUT" --workers "$WORKERS"
 fi
 
@@ -43,7 +44,7 @@ if [ "${FORCE:-0}" = "1" ]; then
 fi
 
 echo "== 2/2 inswapper + 8 项 QC"
-.venv-face/bin/python scripts/finalize_with_inswapper.py \
+"$PY" scripts/finalize_with_inswapper.py \
   --config "$CONFIG" --run-dir "$OUT" --ids "$IDS" \
   --out-dir "${OUT}_inswapper" --face-mode front $FORCE_ARG
 

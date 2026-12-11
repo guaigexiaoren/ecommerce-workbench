@@ -119,6 +119,32 @@ class FinalizePublishTest(unittest.TestCase):
             self.assertTrue((sku / "AI成品" / "人工审核" / "1_AI.png").exists())
             self.assertFalse((sku / "AI成品" / "成功对比图" / "1_AI.png").exists())
 
+    def test_done_task_is_not_republished(self):
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            cfg = make_cfg(base)
+            db.init_db(cfg)
+            tid, sku, _, _, _ = make_task(base, cfg)
+            conn = db.connect(cfg)
+            try:
+                conn.execute("UPDATE tasks SET status='DONE' WHERE id=?", (tid,))
+                conn.commit()
+            finally:
+                conn.close()
+            run_dir = base / "batch_inswapper"
+            task_dir = run_dir / f"task_{tid}"
+            task_dir.mkdir(parents=True)
+            final = task_dir / "final.png"
+            write_png(final, 90, 120)
+            (run_dir / "summary.json").write_text(json.dumps({
+                "results": [{"id": tid, "status": "pass", "final": str(final),
+                             "qc": qc_all_pass()}],
+            }), encoding="utf-8")
+            summary = publish_finalized(cfg, run_dir)
+            self.assertEqual(summary["skipped"], 1)
+            self.assertEqual(summary["delivered"], 0)
+            self.assertFalse((sku / "AI成品" / "成功对比图" / "1_AI.png").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

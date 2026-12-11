@@ -51,7 +51,12 @@ def _save(path: Path, obj) -> None:
 
 def _unknown(conn, tid: int, stage: str) -> bool:
     return conn.execute(
-        "SELECT 1 FROM api_calls WHERE task_id=? AND stage=? AND state='unknown' LIMIT 1",
+        "SELECT 1 FROM api_calls u "
+        "WHERE u.task_id=? AND u.stage=? AND u.state='unknown' "
+        "AND NOT EXISTS ("
+        "  SELECT 1 FROM api_calls s WHERE s.task_id=u.task_id "
+        "  AND s.stage=u.stage AND s.state='succeeded'"
+        ") LIMIT 1",
         (tid, stage),
     ).fetchone() is not None
 
@@ -163,7 +168,7 @@ def process_image(
             ) or (
                 prev in ("failed", "error") and retry_failed
             )
-            # unknown 一律不自动重试；pass 也不重跑
+            # 已有 unknown 且没有成功记录时跳过；pass 也不重跑
             if prev in ("pass", "unknown") or not retry:
                 result.update(status="skip_existing", prior=prev)
                 return result

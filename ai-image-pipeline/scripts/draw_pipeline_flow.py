@@ -162,7 +162,7 @@ def main() -> int:
         lx += 165
     d.text((310, 2200), "B-1/C 只在 face_defer=false 的旧路径保留；新批次默认跳过。",
            font=font(18), fill=(100, 100, 110))
-    d.text((310, 2235), "所有付费调用走 paid_chat 台账；unknown 不自动重发。入口：scripts/run_batch_with_inswapper.sh",
+    d.text((310, 2235), "所有付费调用走 paid_chat 台账；unknown 按 retry_unknown 重试/切模型。入口：scripts/run_batch_with_inswapper.sh",
            font=font(18), fill=(100, 100, 110))
 
     out = Path(args.out)

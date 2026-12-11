@@ -14,7 +14,10 @@ from . import db
 from .config import Config
 from .deliver import deliver_task
 from .face_gen import clean_pass
-from .models import NEEDS_REVIEW
+from .models import (
+    ABANDONED, DONE, NEEDS_REVIEW, UNKNOWN_BILLING,
+    can_transition, transition,
+)
 from .util import now_iso
 
 
@@ -96,7 +99,7 @@ def publish_finalized(cfg: Config, run_dir: str | Path, ids: set[int] | None = N
             if not task:
                 summary["missing"] += 1
                 continue
-            if task["status"] == "ABANDONED":
+            if task["status"] in (DONE, ABANDONED, UNKNOWN_BILLING):
                 summary["skipped"] += 1
                 continue
 
@@ -107,21 +110,36 @@ def publish_finalized(cfg: Config, run_dir: str | Path, ids: set[int] | None = N
                 summary["delivered"] += 1
                 continue
 
-            conn.execute(
-                """UPDATE tasks SET final_path=?, qc_json=?, qc_overall=?,
-                       status=?, last_error=?, published_path=NULL, updated_at=?
-                   WHERE id=?""",
-                (
-                    str(final),
-                    json.dumps(qc, ensure_ascii=False),
-                    overall,
-                    NEEDS_REVIEW,
-                    error,
-                    now_iso(),
-                    tid,
-                ),
-            )
-            conn.commit()
+            fields = {
+                "final_path": str(final),
+                "qc_json": json.dumps(qc, ensure_ascii=False),
+                "qc_overall": overall,
+                "last_error": error,
+                "published_path": None,
+            }
+            if task["status"] == NEEDS_REVIEW:
+                conn.execute(
+                    """UPDATE tasks SET final_path=?, qc_json=?, qc_overall=?,
+                           last_error=?, published_path=NULL, version=version+1,
+                           updated_at=? WHERE id=?""",
+                    (
+                        fields["final_path"], fields["qc_json"], fields["qc_overall"],
+                        fields["last_error"], now_iso(), tid,
+                    ),
+                )
+                conn.commit()
+            elif can_transition(task["status"], NEEDS_REVIEW):
+                if not transition(
+                    conn, tid, task["status"], NEEDS_REVIEW, task["version"], **fields
+                ):
+                    summary["failed"] += 1
+                    print(f"task {tid}: 状态已变化，跳过")
+                    continue
+                conn.commit()
+            else:
+                summary["skipped"] += 1
+                print(f"task {tid}: 状态 {task['status']} 不能转人工审核，跳过")
+                continue
             task = conn.execute("SELECT * FROM tasks WHERE id=?", (tid,)).fetchone()
             try:
                 written = deliver_task(cfg, conn, task, force=True, approved_by="finalize")

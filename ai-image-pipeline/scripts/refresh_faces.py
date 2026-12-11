@@ -6,7 +6,7 @@
 - 君君：扫描 <source>/<sku>/待换脸图/，无 state.db。
 
 不产生任何生图调用；付费只发生在低分/姿势异常时的 1 次脸 QC。
-用 .venv-face/bin/python 运行。
+用 ./scripts/py.sh 运行。
 """
 from __future__ import annotations
 

@@ -63,7 +63,12 @@ def _blocked_unknown(cfg: Config, tid: int, stage: str) -> bool:
     conn = _pilot(cfg)
     try:
         return conn.execute(
-            "SELECT 1 FROM api_calls WHERE task_id=? AND stage=? AND state='unknown' LIMIT 1",
+            "SELECT 1 FROM api_calls u "
+            "WHERE u.task_id=? AND u.stage=? AND u.state='unknown' "
+            "AND NOT EXISTS ("
+            "  SELECT 1 FROM api_calls s WHERE s.task_id=u.task_id "
+            "  AND s.stage=u.stage AND s.state='succeeded'"
+            ") LIMIT 1",
             (tid, stage),
         ).fetchone() is not None
     finally:

@@ -141,7 +141,8 @@ def audit_images(conn, cfg: Config, paths: list[Path], batch_size: int = 6) -> d
             for item in parsed if isinstance(item, dict)
         }
         for index, path in enumerate(batch, start=1):
-            results[str(path)] = by_index.get(index, False)
+            # 模型漏项时按“可能有水印”处理，宁可多审一次，不静默放行。
+            results[str(path)] = by_index.get(index, True)
     return results
 
 

@@ -4,7 +4,7 @@
 输入是一个批次目录（run_front_only_batch.py 的 --out-dir），里面每个任务有
 variantB.png / post_swap.png / variantA.png。输出到 --out-dir/task_<id>/final.jpg。
 inswapper 本地免费；QC 走 paid_chat 台账（--no-qc 可跳过）。
-用 .venv-face/bin/python 运行。
+用 ./scripts/py.sh 运行。
 """
 from __future__ import annotations
 

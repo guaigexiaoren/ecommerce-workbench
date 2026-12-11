@@ -79,8 +79,8 @@
 ## 2. 环境与依赖
 
 - macOS 12+ 或 Windows 10/11
-- Python 3.11
-- 图片缩放顺序：Pillow → macOS `sips` → Windows PowerShell `System.Drawing`；宽高读取用纯 Python。生成四格审核图需要 Pillow，`pyproject.toml` 已声明 `pillow>=13.0.0`。
+- Python 3.9+；本机统一用 `~/.venvs/ai-image-pipeline`，`scripts/py.sh` 会自动使用
+- 图片缩放顺序：Pillow → macOS `sips` → Windows PowerShell `System.Drawing`；宽高读取用纯 Python。生成四格审核图需要 Pillow，统一 venv 已安装。
 - 不改 `.env` / `requirements.txt`
 
 ### Windows 安装
@@ -130,7 +130,7 @@ py -3.11 -m pip install Pillow
   "image_fallback_models": ["gemini-3-pro-image", "gemini-3.1-flash-image"],
   "llm_fallback_models": ["gemini-3.8-flash", "gemini-3-flash", "gemini-3.1-pro-preview"],
   "retry_failed_known": 1,
-  "retry_unknown": false,
+  "retry_unknown": true,
   "generation_mode": "one_shot",
   "auto_publish": false,
   "nas_dir": "",
@@ -156,36 +156,36 @@ py -3.11 -m pip install Pillow
 cd ai-image-pipeline
 
 # 初始化数据库
-/opt/homebrew/bin/python3.11 -m app init-db
+./scripts/py.sh -m app init-db
 
 # 环境自检
-/opt/homebrew/bin/python3.11 -m app doctor
+./scripts/py.sh -m app doctor
 
 # 只扫描（不产生费用），看任务配对和告警
-/opt/homebrew/bin/python3.11 -m app scan
+./scripts/py.sh -m app scan
 
 # 手动跑 1 个任务
-/opt/homebrew/bin/python3.11 -m app once --limit 1
+./scripts/py.sh -m app once --limit 1
 
 # 启动完整服务：扫描 + 出图 + 审核台
 ./scripts/run.sh
 
 # 只启动审核台，不跑任务
-/opt/homebrew/bin/python3.11 -m app review
+./scripts/py.sh -m app review
 
 # 报告
-/opt/homebrew/bin/python3.11 -m app report
+./scripts/py.sh -m app report
 
 # 回填对比图和 AI成品（可按项目过滤；--dry-run 只打印）
-/opt/homebrew/bin/python3.11 -m app deliver --project 浪清 --force
-/opt/homebrew/bin/python3.11 -m app deliver --dry-run
+./scripts/py.sh -m app deliver --project 浪清 --force
+./scripts/py.sh -m app deliver --dry-run
 
 # 单任务
-/opt/homebrew/bin/python3.11 -m app task list
-/opt/homebrew/bin/python3.11 -m app task show 1
-/opt/homebrew/bin/python3.11 -m app task approve 1
-/opt/homebrew/bin/python3.11 -m app task retry 1 --from generate --note "领口要包边"
-/opt/homebrew/bin/python3.11 -m app task abandon 1
+./scripts/py.sh -m app task list
+./scripts/py.sh -m app task show 1
+./scripts/py.sh -m app task approve 1
+./scripts/py.sh -m app task retry 1 --from generate --note "领口要包边"
+./scripts/py.sh -m app task abandon 1
 ```
 
 审核台地址启动后打印，token 在 `run/review_token.txt`。
@@ -201,7 +201,7 @@ python -m app project list
 python -m app project status  --project 12.8
 python -m app project stage   --project 12.8 --force
 python -m app project scan    --project 12.8
-python -m app preflight       --project 12.8          # 只检查缺图和预计付费，不建任务
+python -m app project preflight --project 12.8        # 只检查缺图和预计付费，不建任务
 python -m app project prepare --project 12.8
 python -m app project generate --project 12.8 --ids 1,2,3
 python -m app project finalize --project 12.8 --ids 1,2,3
@@ -226,7 +226,7 @@ python -m app project review --project 12.8
 5. **质检**：8 项（含 `face_identity`），并做比例硬校验（成品 vs 模特图标准画幅）。
 6. **通过**：`auto_publish=true` 直接写 `货号/AI成品/成功对比图/`；默认 `false` 先进待复核，人工通过后发布。
 7. **不合格**：失败原因写回一次生成提示词，最多重跑 1 次（`max_rounds=2`）；仍不合格进待复核。
-8. **付费安全**：每次付费请求先写 `api_calls(prepared→sent)`；超时/断连/5xx/解析失败记为 `unknown`，默认转 `UNKNOWN_BILLING`，**绝不自动重发**。`failed_known` 会按 `retry_failed_known` 重试，并按 `image_fallback_models`/`llm_fallback_models` 自动切模型；只有显式 `retry_unknown=true` 才允许对 `unknown` 重试（有重复计费风险）。
+8. **付费安全**：每次付费请求先写 `api_calls(prepared→sent)`；超时/断连/5xx/解析失败记为 `unknown`。当前项目配置默认 `retry_unknown=true`，会和 `failed_known` 一样按 `retry_failed_known` 重试，并按 `image_fallback_models`/`llm_fallback_models` 自动切模型；这意味着 `unknown` 可能重复计费，需定期核对 88API 账单。设为 `false` 可关闭对 `unknown` 的自动重发。
 9. **对比产物**：生成成功就立即保存 `<模特名>_AI.jpg`（先放 `AI成品/人工审核/`），QC 后补四格 `<模特名>_对比.jpg`（本次人脸 / 衣服正面 / 模特原图 / AI 成品）。pass/manual_pass 两张图进 `AI成品/成功对比图/`；fail/uncertain 两张图进 `AI成品/人工审核/`。失败红框+问题说明，通过绿色，待定黄色。人工通过后两张图会自动移到成功对比图并刷新为绿色。
 
 ### 5.1 人脸失败修复流程（A/B/C）
@@ -234,7 +234,7 @@ python -m app project review --project 12.8
 正常流水线仍是一次性出图。若 QC 的 `face_identity` 失败，用正式修复命令：
 
 ```bash
-python scripts/face_flow_repair.py \
+./scripts/py.sh scripts/face_flow_repair.py \
   --config run/project_12.8/config.json \
   --source "/Volumes/AI作图/内部项目/AI 项目/12.8/浪清待生成款式图" \
   --workers 7
@@ -257,22 +257,22 @@ python scripts/face_flow_repair.py \
 
 ```bash
 # 1) stage 只保留一张正面（周粥示例）
-python scripts/stage_project.py --source "/Volumes/.../周粥待生成款式图" \
+./scripts/py.sh scripts/stage_project.py --source "/Volumes/.../周粥待生成款式图" \
   --run run/project_zhouzhou --project-name 周粥待生成款式图 \
   --front-only --min-whole 1 --min-detail 3 --min-clothing 7 \
   --min-faces 1 --max-faces 1 --force
 
 # 2) 选脸（只判断可见性）+ 服装分析，写 prompt_json
-python scripts/prepare_tasks.py --config run/project_zhouzhou/config.json \
+./scripts/py.sh scripts/prepare_tasks.py --config run/project_zhouzhou/config.json \
   --all-pending --workers 2 --ignore-swappable
 
 # 3) 正面生成脸 A/B/C；失败回退正面真实脸
-python scripts/run_front_only_batch.py --config run/project_zhouzhou/config.json \
+./scripts/py.sh scripts/run_front_only_batch.py --config run/project_zhouzhou/config.json \
   --ids 1,2,3 --workers 2 --out-dir run/project_zhouzhou/face_flow \
   --real-face-fallback
 
 # 4) 只写回 clean，并发布到真实项目
-python scripts/apply_face_flow_results.py --config run/project_zhouzhou/config.json \
+./scripts/py.sh scripts/apply_face_flow_results.py --config run/project_zhouzhou/config.json \
   --source "/Volumes/.../周粥待生成款式图" --run-dir run/project_zhouzhou/face_flow
 ```
 
@@ -283,7 +283,7 @@ python scripts/apply_face_flow_results.py --config run/project_zhouzhou/config.j
 君君这类“已有成品图、只换脸”的项目：
 
 ```bash
-python scripts/run_face_swap_only.py \
+./scripts/py.sh scripts/run_face_swap_only.py \
   --config run/project_junjun/config.json \
   --source "/Volumes/.../君君待生成款式图" \
   --run-dir run/project_junjun/face_swap_only --workers 2
@@ -304,24 +304,24 @@ python scripts/run_face_swap_only.py \
 
 ```bash
 # 终端1：生成测试素材（新结构）
-/opt/homebrew/bin/python3.11 tests/fixtures/make_fixtures.py --root /tmp/aiimg_mock
+./scripts/py.sh tests/fixtures/make_fixtures.py --root /tmp/aiimg_mock
 
 # 终端2：启动假 API
-/opt/homebrew/bin/python3.11 scripts/mock_api.py --port 8899 --mode normal
+./scripts/py.sh scripts/mock_api.py --port 8899 --mode normal
 
 # 终端3：临时配置 root 指向 /tmp/aiimg_mock、base_url 指向 127.0.0.1:8899
 export API88_KEY=mock
-/opt/homebrew/bin/python3.11 -m app once --limit 1
+./scripts/py.sh -m app once --limit 1
 ```
 
 mock 模式：`normal` / `fail500` / `empty` / `timeout` / `qcfail` / `promptfail`。
 
-Windows 把上面的 `/opt/homebrew/bin/python3.11` 换成 `py -3.11`，临时目录换成 `%TEMP%\aiimg_mock`。
+Windows 把上面的 `./scripts/py.sh` 换成 `py -3.11`，临时目录换成 `%TEMP%\aiimg_mock`。
 
 ## 8. 测试
 
 ```bash
-/opt/homebrew/bin/python3.11 -m unittest discover -s tests -v
+./scripts/py.sh -m unittest discover -s tests -v
 ```
 
 覆盖：角色目录扫描、上下装/套装任务组、数量阈值、任务键 v3、选脸与参考图顺序、14 张预算、服装分析、质检反馈、发布路径、状态机。

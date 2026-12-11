@@ -1,6 +1,7 @@
 """88API 客户端：模型查询、付费调用台账、响应解析。
 
-付费安全：发网前先把 api_calls 落库为 sent；结果不明一律 unknown，绝不自动重发。
+付费安全：发网前先把 api_calls 落库为 sent；结果不明记 unknown。
+是否重试/切模型由 retry_unknown 控制（默认开启），每次尝试单独记账。
 """
 from __future__ import annotations
 
@@ -235,13 +236,14 @@ def paid_chat(
     """付费调用：失败重试 + 自动切模型。
 
     - failed_known：重试 retry_failed_known 次，再换下一个模型；
-    - unknown：默认立即返回（避免重复计费）；只有 retry_unknown=true 才继续；
+    - unknown：retry_unknown=true（默认）时同样重试并切模型；
+      设为 false 则立即返回，避免超时后重复计费；
     - 模型顺序：主模型 + image_fallback_models / llm_fallback_models。
     """
     if not cfg.api_key:
         return ApiResult(state="failed_known", error="未配置 API88_KEY", model=model)
     retry_failed = max(0, int(getattr(cfg, "retry_failed_known", 1)))
-    retry_unknown = bool(getattr(cfg, "retry_unknown", False))
+    retry_unknown = bool(getattr(cfg, "retry_unknown", True))
     last: ApiResult | None = None
     for candidate in _fallback_models(cfg, model, expect):
         if candidate != model:

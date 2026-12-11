@@ -57,7 +57,7 @@ def main() -> int:
     parser.add_argument("--detect", required=True, help="watermark_detect.json")
     parser.add_argument("--out-dir", required=True)
     parser.add_argument("--workers", type=int, default=5)
-    parser.add_argument("--model", default=None, help="图像模型；默认用配置的 image_model")
+    parser.add_argument("--model", default=None, help="图像模型；默认用配置的 watermark_model")
     parser.add_argument("--summary", required=True)
     args = parser.parse_args()
 

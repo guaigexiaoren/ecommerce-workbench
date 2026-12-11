@@ -4,8 +4,14 @@ set -e
 cd "$(dirname "$0")/.."
 
 if [ -f "$HOME/.config/ai-image-pipeline/env" ]; then
+  set -a
   source "$HOME/.config/ai-image-pipeline/env"
+  set +a
 fi
 
-PYTHON="${PYTHON:-/opt/homebrew/bin/python3.11}"
+PYTHON="${AI_PIPELINE_PYTHON:-${PYTHON:-$HOME/.venvs/ai-image-pipeline/bin/python}}"
+if [ ! -x "$PYTHON" ]; then
+  echo "缺少 Python 环境: $PYTHON" >&2
+  exit 2
+fi
 exec "$PYTHON" -m app serve "$@"

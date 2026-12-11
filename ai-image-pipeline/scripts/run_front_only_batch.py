@@ -56,10 +56,17 @@ def _query_unknown(db_path: Path, tid: int, stages: tuple[str, ...] | None = Non
     conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5)
     conn.row_factory = sqlite3.Row
     try:
-        sql = "SELECT stage FROM api_calls WHERE task_id=? AND state='unknown'"
+        sql = (
+            "SELECT DISTINCT u.stage FROM api_calls u "
+            "WHERE u.task_id=? AND u.state='unknown' "
+            "AND NOT EXISTS ("
+            "  SELECT 1 FROM api_calls s WHERE s.task_id=u.task_id "
+            "  AND s.stage=u.stage AND s.state='succeeded'"
+            ")"
+        )
         args: list = [tid]
         if stages:
-            sql += f" AND stage IN ({','.join('?' for _ in stages)})"
+            sql += f" AND u.stage IN ({','.join('?' for _ in stages)})"
             args.extend(stages)
         return [r["stage"] for r in conn.execute(sql, args).fetchall()]
     finally:
@@ -70,7 +77,7 @@ def _blocked_unknown(
     cfg: Config, tid: int, stage: str,
     extra_dbs: tuple[Path, ...] = (), allow_unknown: bool = False,
 ) -> bool:
-    """当前 pilot DB 的 unknown 永远阻断；外部旧库可由 --allow-unknown-retry 放行。"""
+    """同一阶段只有 unknown、没有成功记录时阻断；外部旧库可由 --allow-unknown-retry 放行。"""
     if _query_unknown(cfg.db_path, tid, (stage,)):
         return True
     if allow_unknown:

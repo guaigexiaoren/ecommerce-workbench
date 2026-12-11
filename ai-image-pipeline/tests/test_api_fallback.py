@@ -78,6 +78,22 @@ class ApiFallbackTest(unittest.TestCase):
             ("succeeded", "fallback-llm"),
         ])
 
+    def test_retry_unknown_retries_then_switches(self):
+        self.cfg.retry_unknown = True
+        self.cfg.retry_failed_known = 1
+        with patch(
+            "app.api88._post_json",
+            side_effect=[(500, b"err"), (500, b"err"), text_ok()],
+        ):
+            result = self.call()
+        self.assertEqual(result.state, "succeeded")
+        self.assertEqual(result.model, "fallback-llm")
+        self.assertEqual(self.rows(), [
+            ("unknown", "primary"),
+            ("unknown", "primary"),
+            ("succeeded", "fallback-llm"),
+        ])
+
     def test_retry_same_model_before_switch(self):
         self.cfg.retry_failed_known = 1
         with patch(

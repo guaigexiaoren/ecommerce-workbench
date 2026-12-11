@@ -10,7 +10,7 @@ from helpers import make_cfg
 from app import db
 from app.api88 import ApiResult
 from app.watermark_audit import (
-    audit_project, parse_list, route_flagged, scan_candidates,
+    audit_images, audit_project, parse_list, route_flagged, scan_candidates,
 )
 
 
@@ -49,6 +49,26 @@ class WatermarkAuditTest(unittest.TestCase):
             self.sku / "AI成品" / "需二次调整" / "3_AI_换人脸_去水印.jpg",
         )
         self.assertTrue(routed[0].is_file())
+
+    def test_missing_index_is_treated_as_flagged(self):
+        cfg = make_cfg(self.base, self.base / "素材")
+        db.init_db(cfg)
+        conn = db.connect(cfg)
+        paths = [Path("/tmp/1_AI.jpg"), Path("/tmp/2_AI.jpg")]
+        try:
+            with patch("app.watermark_audit.build_chat_body", return_value={}), \
+                 patch(
+                     "app.watermark_audit.api88.paid_chat",
+                     return_value=ApiResult(
+                         state="succeeded",
+                         text='[{"index":1,"has_watermark":false}]',
+                     ),
+                 ):
+                results = audit_images(conn, cfg, paths)
+            self.assertFalse(results[str(paths[0])])
+            self.assertTrue(results[str(paths[1])])
+        finally:
+            conn.close()
 
     def test_parse_list_fenced(self):
         obj = parse_list('说明\n```json\n[{"index":1,"has_watermark":true}]\n```')

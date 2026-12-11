@@ -10,6 +10,7 @@
 """
 from __future__ import annotations
 
+import posixpath
 import re
 import zipfile
 import xml.etree.ElementTree as ET
@@ -84,6 +85,13 @@ def _cell_text(cell, shared: list[str]) -> str:
     return _clean_text(v.text or "") if v is not None else ""
 
 
+def _media_path(base: str, target: str) -> str:
+    """把 rels 里的相对 Target 归一化成 zip 内的绝对路径。"""
+    target = target.lstrip("/")
+    path = target if target.startswith("xl/") else f"{base}/{target}"
+    return posixpath.normpath(path)
+
+
 def _dispimg_id(cell) -> str:
     for node in (cell.find("m:f", NS), cell.find("m:v", NS)):
         if node is not None and node.text:
@@ -118,9 +126,7 @@ def _wps_images(z: zipfile.ZipFile) -> dict[str, tuple[bytes, str]]:
         target = relmap.get(rid, "")
         if not target:
             continue
-        target = target.lstrip("/")
-        media = target if target.startswith("xl/") else f"{base}/{target}"
-        media = media.replace("//", "/")
+        media = _media_path(base, target)
         if media not in z.namelist():
             continue
         data = z.read(media)
@@ -169,8 +175,7 @@ def _drawing_images(z: zipfile.ZipFile, sheet_name: str) -> dict[str, list[tuple
             target = drelmap.get(blip.get(f"{{{R_NS}}}embed") or "", "")
             if not target:
                 continue
-            target = target.lstrip("/")
-            media = target if target.startswith("xl/") else f"xl/{target}"
+            media = _media_path("xl/drawings", target)
             if media not in z.namelist():
                 continue
             data = z.read(media)

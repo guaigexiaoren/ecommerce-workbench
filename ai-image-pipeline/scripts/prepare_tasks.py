@@ -43,7 +43,12 @@ def _has_plan(task) -> bool:
 
 def _unknown_stages(conn, tid: int) -> set[str]:
     rows = conn.execute(
-        "SELECT DISTINCT stage FROM api_calls WHERE task_id=? AND state='unknown'",
+        "SELECT DISTINCT u.stage FROM api_calls u "
+        "WHERE u.task_id=? AND u.state='unknown' "
+        "AND NOT EXISTS ("
+        "  SELECT 1 FROM api_calls s WHERE s.task_id=u.task_id "
+        "  AND s.stage=u.stage AND s.state='succeeded'"
+        ")",
         (tid,),
     ).fetchall()
     return {r["stage"] for r in rows}

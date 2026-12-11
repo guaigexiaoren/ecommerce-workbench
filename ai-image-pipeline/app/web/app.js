@@ -251,7 +251,7 @@ function actionBar(t) {
   }
   if (t.status === "UNKNOWN_BILLING") {
     return `<div class="actionbar">
-      <span class="error-text" style="max-width:none">上次付费请求结果不明，系统不会自动重发。请先到 88API 控制台核对用量，再决定。</span>
+      <span class="error-text" style="max-width:none">上次付费请求结果不明，系统可能已按配置重试/切模型，仍无法确认。请先到 88API 控制台核对用量，再决定。</span>
       <span class="spacer"></span>
       <button class="warn" onclick="decide(${id}, 'redo', null, 'generate')">确认失败，授权重新生成</button>
       <button class="danger" onclick="decide(${id}, 'abandon')">放弃</button>
@@ -281,7 +281,7 @@ async function loadDetail(id) {
     ).join("");
     let banner = "";
     if (t.status === "UNKNOWN_BILLING") {
-      banner = `<div class="banner red"><b>计费不明：</b>${esc(t.last_error || "上次付费请求结果未知")}。系统不会自动重发，请人工处置。</div>`;
+      banner = `<div class="banner red"><b>计费不明：</b>${esc(t.last_error || "上次付费请求结果未知")}。系统可能已按配置重试/切模型，仍无法确认，请人工处置。</div>`;
     } else if (t.status === "NEEDS_REVIEW" && t.last_error) {
       banner = `<div class="banner amber"><b>需要处理：</b>${esc(t.last_error)}</div>`;
     }

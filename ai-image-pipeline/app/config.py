@@ -42,7 +42,7 @@ class Config:
     image_fallback_models: list[str] = field(default_factory=list)
     llm_fallback_models: list[str] = field(default_factory=list)
     retry_failed_known: int = 1
-    retry_unknown: bool = False
+    retry_unknown: bool = True
     auto_publish: bool = False
     prompt_version: str = "one_shot_v1"
     watermark_model: str = "gemini-nano-banana-2.1"
@@ -139,7 +139,7 @@ def load_config(path: str | os.PathLike | None = None) -> Config:
             if str(x).strip()
         ],
         retry_failed_known=max(0, int(raw.get("retry_failed_known", 1))),
-        retry_unknown=bool(raw.get("retry_unknown", False)),
+        retry_unknown=bool(raw.get("retry_unknown", True)),
         auto_publish=bool(raw.get("auto_publish", False)),
         prompt_version=str(raw.get("prompt_version", "one_shot_v1")),
         watermark_model=(
