@@ -460,7 +460,8 @@ def run_pilot_qc(
     if qc is None:
         return None, result
     qc = apply_hard_checks(qc, str(final_path), task["model_path"])
-    qc["_overall"] = aggregate(qc)
+    qc["overall"] = aggregate(qc)
+    qc["_overall"] = qc["overall"]
     return qc, result
 
 
@@ -494,8 +495,13 @@ def synth_face_ok(qc: dict | None) -> bool:
 
 
 def clean_pass(qc: dict | None) -> bool:
-    """按用户标准：脸通过，且衣服/背景等非姿势项没有回退。"""
+    """按用户标准：脸通过，整体 QC 通过，且衣服/背景等非姿势项没有回退。"""
     if not face_passed(qc):
+        return False
+    overall = qc.get("overall") or qc.get("_overall")
+    if overall is None:
+        overall = aggregate(qc, list((qc.get("items") or {}).keys()))
+    if overall != "pass":
         return False
     return not (set(failed_items(qc)) & REGRESSION_ITEMS)
 

@@ -19,6 +19,8 @@ def _fallback(faces: list[str], reason: str, result: api88.ApiResult | None = No
     return {
         "visible": True,
         "swappable": True,
+        "glasses": "unknown",
+        "eyes_visible": True,
         "path": front_face(faces),
         "view": "正面",
         "confidence": "low",
@@ -28,13 +30,29 @@ def _fallback(faces: list[str], reason: str, result: api88.ApiResult | None = No
     }
 
 
+def keep_glasses_no_swap(face: dict) -> bool:
+    """墨镜/眼镜或眼睛不可见时，保留原遮挡物，不做换眼。"""
+    if face.get("glasses") in ("sunglasses", "eyeglasses"):
+        return True
+    if not face.get("eyes_visible", True):
+        return True
+    # 兼容旧版选脸响应：没返回 glasses 字段，但 reason 明确提到遮挡。
+    reason = str(face.get("reason") or "")
+    return (
+        face.get("glasses", "unknown") == "unknown"
+        and not face.get("swappable", True)
+        and any(token in reason for token in ("墨镜", "眼镜", "遮挡"))
+    )
+
+
 def select_generation_face(conn, cfg: Config, task) -> dict:
     """返回 visible/path/view/reason/result；失败时有正面图兜底。"""
     faces = task_faces(task)[:MAX_SELECT_FACES]
     model_path = task["model_path"]
     if not faces or not Path(model_path).exists():
         return {
-            "visible": False, "swappable": False, "path": "", "view": "",
+            "visible": False, "swappable": False, "glasses": "unknown",
+            "eyes_visible": False, "path": "", "view": "",
             "confidence": "low", "reason": "模特图或人脸图不存在",
             "result": None, "warning": "",
         }
@@ -59,9 +77,16 @@ def select_generation_face(conn, cfg: Config, task) -> dict:
     view = str(obj.get("model_face_view") or "正面")
     confidence = str(obj.get("confidence") or "low")
     reason = str(obj.get("reason") or "")
+    glasses = str(obj.get("glasses") or "unknown").strip().lower()
+    if glasses not in ("none", "sunglasses", "eyeglasses", "unknown"):
+        glasses = "unknown"
+    eyes_visible = obj.get("eyes_visible")
+    if not isinstance(eyes_visible, bool):
+        eyes_visible = True
     if not obj["face_visible"]:
         return {
-            "visible": False, "swappable": False, "path": front_face(faces), "view": view,
+            "visible": False, "swappable": False, "glasses": glasses,
+            "eyes_visible": eyes_visible, "path": front_face(faces), "view": view,
             "confidence": confidence, "reason": reason or "模特图人脸不可见",
             "result": result, "warning": "",
         }
@@ -80,6 +105,8 @@ def select_generation_face(conn, cfg: Config, task) -> dict:
     return {
         "visible": True,
         "swappable": swappable,
+        "glasses": glasses,
+        "eyes_visible": eyes_visible,
         "path": faces[idx - 2],
         "view": view,
         "confidence": confidence,

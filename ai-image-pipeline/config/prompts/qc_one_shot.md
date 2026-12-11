@@ -16,7 +16,7 @@
 判定规则：
 - 每项只能是 pass / fail / uncertain 三者之一。
 - 只有确实无法判断时才用 uncertain，不要为了保守而滥用。
-- severity：1=轻微、2=明显、3=阻断。
+- severity：1=轻微、2=明显、3=阻断。`person_identity_pose` 只有 severity=3 才阻断；severity 1/2 用于提示，不阻断通过。
 - 明显差异必须指出具体位置和差异（例如「纽扣应为 3 组双排，成品为单排 3 颗」）。
 - overall 由你给出，但系统会自行复核。
 - 只输出 JSON，不要 Markdown 代码围栏，不要解释。

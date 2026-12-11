@@ -60,13 +60,25 @@ def parse_qc_json(text: str, items=QC_ITEMS) -> dict | None:
     return obj
 
 
+def _blocking_fail(name: str, info: dict) -> bool:
+    if info.get("verdict") != "fail":
+        return False
+    # 姿势/构图允许 severity 1-2 的轻微差异；只有 severity 3 阻断。
+    if name == "person_identity_pose":
+        try:
+            severity = int(info.get("severity") or 0)
+        except (TypeError, ValueError):
+            severity = 0
+        return severity >= 3
+    return True
+
+
 def aggregate(qc: dict, items=QC_ITEMS) -> str:
-    verdicts = [qc["items"][name]["verdict"] for name in items]
-    if all(v == "pass" for v in verdicts):
-        return "pass"
-    if any(v == "fail" for v in verdicts):
+    if any(_blocking_fail(name, qc["items"][name]) for name in items):
         return "fail"
-    return "uncertain"
+    if any(qc["items"][name]["verdict"] == "uncertain" for name in items):
+        return "uncertain"
+    return "pass"
 
 
 def apply_hard_checks(qc: dict, image_path: str | None, model_path: str | None = None) -> dict:
@@ -87,6 +99,7 @@ def apply_hard_checks(qc: dict, image_path: str | None, model_path: str | None =
             ratio_b = b[0] / b[1]
             if abs(ratio_a - ratio_b) / max(ratio_a, ratio_b) > 0.03:
                 qc["items"]["person_identity_pose"]["verdict"] = "fail"
+                qc["items"]["person_identity_pose"]["severity"] = 3
                 qc["items"]["person_identity_pose"]["reason"] = (
                     f"图片比例与目标画幅 {target_label} 不一致: {b}"
                 )
@@ -96,7 +109,10 @@ def apply_hard_checks(qc: dict, image_path: str | None, model_path: str | None =
 def _qc_reference_items(cfg: Config, task, include_faces: bool = True) -> list[tuple[str, str, str]]:
     """返回 (path, kind, label)；kind=model/overall/detail/face/final。"""
     roles = task_roles(task)
-    overall = [r for r in roles if r.get("group") == "整体"]
+    overall = [
+        r for r in roles
+        if r.get("group") == "整体" and r.get("role") != "上身效果"
+    ]
     details = [r for r in roles if r.get("group") == "细节"]
     overall.sort(key=lambda r: (0 if r.get("part") == TOP else 1,
                                 0 if r.get("role") == "正面" else 1,

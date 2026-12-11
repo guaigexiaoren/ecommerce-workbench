@@ -13,12 +13,18 @@
    - true：脸正面或不超过45度，眼睛、鼻子、嘴唇完整可辨，没有大面积遮挡（帽子不遮眉毛和眼睛、头发不遮半张脸、没有手机/手/口罩/墨镜挡脸）。
    - false：脸被手机/手/帽子/头发/口罩/墨镜大面积遮挡，或只有侧后脑勺、过度低头/抬头、五官不完整、脸太小无法辨认。
    - 不适合换脸时仍选出最接近的人脸供参考，但系统会只换衣服、不换脸。
+5. 判断是否戴眼镜/墨镜，以及眼睛是否可见：
+   - glasses：none（不戴）、sunglasses（墨镜）、eyeglasses（普通眼镜）、unknown（看不清）。
+   - eyes_visible：眼睛是否完整可见；墨镜、手、手机、帽子、头发遮住眼睛时填 false。
+   - 墨镜或眼睛不可见时，系统会保留原图眼镜/遮挡物，不换眼；仍选出最接近的人脸供人工参考。
 
 只输出 JSON，不要解释，不要 Markdown：
 
 {
   "face_visible": true,
   "face_swappable": true,
+  "glasses": "none|sunglasses|eyeglasses|unknown",
+  "eyes_visible": true,
   "model_face_view": "正面|左侧45|左侧|右侧45|右侧|低头|抬头|背面|遮挡",
   "best_face_index": 2,
   "confidence": "high|medium|low",

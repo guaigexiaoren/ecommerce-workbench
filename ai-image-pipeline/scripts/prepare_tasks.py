@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from app import db
 from app.config import load_config
-from app.faces import select_generation_face
+from app.faces import keep_glasses_no_swap, select_generation_face
 from app.models import NEEDS_REVIEW, PENDING
 from app.oneshot import front_face, task_faces
 from app.prompts import generate_prompts
@@ -104,6 +104,8 @@ def prepare_one(
             result["face_select_state"] = "prior_unknown"
 
         skip_face = not sel.get("visible")
+        if keep_glasses_no_swap(sel):
+            skip_face = True
         if not ignore_swappable and not sel.get("swappable", True):
             skip_face = True
         result["skip_face"] = bool(skip_face)
@@ -187,7 +189,7 @@ def main() -> int:
     parser.add_argument("--force", action="store_true")
     parser.add_argument(
         "--ignore-swappable", action="store_true",
-        help="只按 face_visible 判断 skip_face；墨镜/局部遮挡仍尝试换脸",
+        help="不因 face_swappable=false 跳过；但墨镜/眼睛不可见仍保留原脸不换",
     )
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--out", default="")

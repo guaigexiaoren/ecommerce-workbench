@@ -48,6 +48,20 @@ class OneShotTest(unittest.TestCase):
             self.assertEqual(plan[1]["path"], "/x/face1.png")
             self.assertLessEqual(len(plan), cfg.max_one_shot_refs)
 
+    def test_effect_image_is_not_a_generation_reference(self):
+        with tempfile.TemporaryDirectory() as td:
+            cfg = make_cfg(Path(td))
+            task = make_task()
+            roles = json.loads(task["clothing_roles"])
+            roles.insert(0, {
+                "task_type": TOP, "part": TOP, "group": "整体",
+                "role": "上身效果", "path": "/x/effect-other-model.jpg",
+                "sha256": "effect",
+            })
+            task["clothing_roles"] = json.dumps(roles, ensure_ascii=False)
+            plan = build_reference_plan(cfg, task)
+            self.assertNotIn("/x/effect-other-model.jpg", [x["path"] for x in plan])
+
     def test_plan_uses_selected_face(self):
         with tempfile.TemporaryDirectory() as td:
             cfg = make_cfg(Path(td))

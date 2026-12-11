@@ -8,7 +8,7 @@ from helpers import make_cfg, write_png
 from test_oneshot import make_task
 
 from app import api88
-from app.faces import select_generation_face
+from app.faces import keep_glasses_no_swap, select_generation_face
 
 
 def make_face_task(td):
@@ -69,6 +69,18 @@ class FaceSelectTest(unittest.TestCase):
             result, _ = self._run(td, text)
             self.assertTrue(result["visible"])
             self.assertFalse(result["swappable"])
+
+    def test_sunglasses_are_kept_without_eye_swap(self):
+        with tempfile.TemporaryDirectory() as td:
+            text = json.dumps({
+                "face_visible": True, "face_swappable": False,
+                "glasses": "sunglasses", "eyes_visible": False,
+                "model_face_view": "正面", "best_face_index": 2,
+                "confidence": "high", "reason": "戴墨镜",
+            }, ensure_ascii=False)
+            result, _ = self._run(td, text)
+            self.assertTrue(result["visible"])
+            self.assertTrue(keep_glasses_no_swap(result))
 
     def test_bad_index_falls_back_to_front(self):
         with tempfile.TemporaryDirectory() as td:

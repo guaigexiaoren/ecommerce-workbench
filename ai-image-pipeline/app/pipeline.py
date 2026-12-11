@@ -10,7 +10,7 @@ from pathlib import Path
 from . import api88, db
 from .config import Config
 from .deliver import deliver_task, save_generated_image
-from .faces import select_generation_face
+from .faces import keep_glasses_no_swap, select_generation_face
 from .generate import run_generate
 from .models import (
     DONE, GENERATE_RUNNING, NEEDS_REVIEW, PENDING, PROMPT_RUNNING,
@@ -239,6 +239,8 @@ class Pipeline:
                 self._api_failure(conn, task, face["result"], PROMPT_RUNNING)
                 return
             skip_face = not face.get("swappable", face["visible"])
+            if keep_glasses_no_swap(face):
+                skip_face = True
             prompts, analysis = generate_prompts(
                 conn, self.cfg, task,
                 generation_face=None if skip_face else face["path"],
@@ -253,6 +255,8 @@ class Pipeline:
                 "generation_face": "" if skip_face else face["path"],
                 "face_visible": not skip_face,
                 "skip_face": skip_face,
+                "glasses": face.get("glasses", "unknown"),
+                "eyes_visible": face.get("eyes_visible", True),
                 "face_select_reason": face.get("reason", ""),
                 "face_select_confidence": face.get("confidence", ""),
                 "face_select_warning": face.get("warning", ""),

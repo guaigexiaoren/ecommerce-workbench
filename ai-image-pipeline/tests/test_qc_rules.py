@@ -48,6 +48,15 @@ class QcRulesTest(unittest.TestCase):
             aggregate(make_qc({"lighting": "uncertain", "background": "fail"})), "fail"
         )
 
+    def test_pose_only_blocks_at_severity_3(self):
+        qc = make_qc({"person_identity_pose": "fail"})
+        qc["items"]["person_identity_pose"]["severity"] = 1
+        self.assertEqual(aggregate(qc), "pass")
+        qc["items"]["person_identity_pose"]["severity"] = 2
+        self.assertEqual(aggregate(qc), "pass")
+        qc["items"]["person_identity_pose"]["severity"] = 3
+        self.assertEqual(aggregate(qc), "fail")
+
     def test_blocking_issue_forces_fail(self):
         qc = make_qc(blocking=[{"item": "garment_details", "detail": "纽扣数量不对", "severity": 3}])
         checked = apply_hard_checks(qc, None, None)
@@ -85,6 +94,8 @@ class QcRulesTest(unittest.TestCase):
             self.assertEqual(ok["items"]["person_identity_pose"]["verdict"], "pass")
             bad = apply_hard_checks(make_qc(), str(out_bad), str(model))
             self.assertEqual(bad["items"]["person_identity_pose"]["verdict"], "fail")
+            self.assertEqual(bad["items"]["person_identity_pose"]["severity"], 3)
+            self.assertEqual(aggregate(bad), "fail")
 
 
 if __name__ == "__main__":

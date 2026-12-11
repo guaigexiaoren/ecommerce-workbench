@@ -39,6 +39,8 @@ def front_face(faces: list[str]) -> str:
 def role_label(item: dict) -> str:
     part = item.get("part") or ""
     role = item.get("role") or ""
+    if role == "上身效果":
+        return f"{part}上身效果参考图（只核对衣长/腰线/版型，不参考人物）"
     if item.get("group") == "整体":
         if role in ("正面", "背面") and part:
             return f"{part}{role}整体图"
@@ -73,6 +75,9 @@ def build_reference_plan(cfg, task, generation_face: str | None = None,
     overall: dict[str, list[dict]] = {}
     details: dict[str, list[dict]] = {}
     for role in roles:
+        # 上身效果图里是另一个真人模特，只用于分析衣长/腰线，绝不进生成参考。
+        if role.get("role") == "上身效果":
+            continue
         part = role.get("part") or task["task_type"] or ""
         if role.get("group") == "整体":
             overall.setdefault(part, []).append(role)
@@ -195,7 +200,7 @@ def build_face_first_prompt(
     extra_refs = [f"图{x['index']}" for x in plan if x.get("kind") == "overall_extra"]
     if extra_refs:
         texture_line = (
-            f"面料质感优先参考{'、'.join(extra_refs)}（上身效果/补充参考图）：保持自然平整，"
+            f"面料质感优先参考{'、'.join(extra_refs)}（整体补充参考图，只核对面料/版型，不参考人物）：保持自然平整，"
             "保留参考图可见的材质纹理与缝线（如绗缝、条纹、格纹），方向和间距一致；禁止夸张褶皱、起球、破损。"
         )
     else:
@@ -275,7 +280,7 @@ def build_one_shot_prompt(task, plan: list[dict], analysis: dict,
     extra_refs = [f"图{x['index']}" for x in plan if x.get("kind") == "overall_extra"]
     if extra_refs:
         texture_line = (
-            f"面料质感优先参考{'、'.join(extra_refs)}（上身效果/补充参考图）：保持自然平整，"
+            f"面料质感优先参考{'、'.join(extra_refs)}（整体补充参考图，只核对面料/版型，不参考人物）：保持自然平整，"
             "保留参考图可见的材质纹理与缝线（如绗缝、条纹、格纹），方向和间距一致；禁止夸张褶皱、起球、破损。"
         )
     else:

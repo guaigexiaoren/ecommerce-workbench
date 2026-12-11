@@ -5,7 +5,8 @@ from pathlib import Path
 from helpers import build_role_tree, build_set_tree, make_cfg, write_png
 
 from app.roles import (
-    BOTTOM, DETAIL_ROLES, SET, TOP, balance_details, check_counts, counts, scan_roles,
+    BOTTOM, DETAIL_ROLES, SET, TOP, RoleImage, balance_details, check_counts,
+    counts, scan_roles,
 )
 
 
@@ -30,6 +31,13 @@ class RolesTest(unittest.TestCase):
             self.assertEqual(counts(roles)["detail"], 6)
             self.assertEqual({r.part for r in roles}, {TOP, BOTTOM})
             self.assertEqual(unknown, [])
+
+    def test_effect_does_not_count_as_generation_reference(self):
+        roles = [
+            RoleImage(TOP, TOP, "整体", "上身效果", "/x/effect.jpg"),
+            RoleImage(TOP, TOP, "整体", "正面", "/x/front.jpg"),
+        ]
+        self.assertEqual(counts(roles), {"whole": 1, "detail": 0, "total": 1})
 
     def test_unknown_detail_role_is_reported(self):
         with tempfile.TemporaryDirectory() as td:

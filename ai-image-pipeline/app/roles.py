@@ -186,9 +186,11 @@ def scan_roles(sku_dir: Path, task_type: str) -> tuple[list[RoleImage], list[str
 
 
 def counts(roles: list[RoleImage]) -> dict:
-    whole = sum(1 for r in roles if r.group == "整体")
-    detail = sum(1 for r in roles if r.group == "细节")
-    return {"whole": whole, "detail": detail, "total": len(roles)}
+    # 上身效果只用于分析，不能计入生成参考的数量门槛。
+    usable = [r for r in roles if r.role != "上身效果"]
+    whole = sum(1 for r in usable if r.group == "整体")
+    detail = sum(1 for r in usable if r.group == "细节")
+    return {"whole": whole, "detail": detail, "total": len(usable)}
 
 
 def check_counts(cfg, roles: list[RoleImage], model_count: int, face_count: int) -> list[str]:
