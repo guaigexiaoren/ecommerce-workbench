@@ -241,8 +241,6 @@ def prepare(project: Project, args) -> int:
 
 
 def generate(project: Project, args) -> int:
-    if project.mode == "face_only":
-        return face_only(project, args)
     if project.mode == "repair":
         return repair(project, args)
 
@@ -293,9 +291,6 @@ def finalize(project: Project, args) -> int:
 
 
 def publish(project: Project, args) -> int:
-    if project.mode == "face_only":
-        print(f"项目 {project.name} 模式是 face_only，结果已直接写入已换脸目录")
-        return 0
     if not project.source:
         print("项目配置缺少 source")
         return 2
@@ -325,26 +320,6 @@ def publish(project: Project, args) -> int:
         cmd.append("--dry-run")
     if args.no_publish:
         cmd.append("--no-publish")
-    return _run(cmd, args.dry_run)
-
-
-def face_only(project: Project, args) -> int:
-    if not project.source:
-        print("项目配置缺少 source")
-        return 2
-    opts = project.options.get("face_only") or {}
-    workers = args.workers or int(opts.get("workers") or 2)
-    cmd = [
-        face_python(project), _script("run_face_swap_only.py"),
-        "--config", str(project.config_path),
-        "--source", str(project.source),
-        "--run-dir", str(project.run_dir / "face_swap_only"),
-        "--workers", str(workers),
-    ]
-    if opts.get("out_name"):
-        cmd += ["--out-name", str(opts["out_name"])]
-    if args.force:
-        cmd.append("--force")
     return _run(cmd, args.dry_run)
 
 

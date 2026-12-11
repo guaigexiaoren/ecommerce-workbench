@@ -251,7 +251,7 @@ python -m app project review --project 12.8
 
 修复结果会更新任务表、重建四格对比图，并发布到真实 NAS 的 `成功对比图/`。默认自动选所有 `face_identity` 失败任务，也可用 `--ids` 指定。`--no-publish` 只跑不写回。
 
-### 5.2 新项目：单正面 + 只换脸
+### 5.2 新项目：单正面
 
 后续项目只需要 **一张正面人脸**，多角度目录可选且不参与生成。
 
@@ -279,19 +279,6 @@ python -m app project review --project 12.8
 - `--ignore-swappable` 只按“脸是否可见”决定 skip；墨镜/局部遮挡仍尝试换脸，失败进人工。
 - 完全遮挡、没有换脸价值的任务走无脸一次性出图，结果放 `人工审核/`，不冒充成功。
 - **inswapper 固定用正面脸参考**（`--face-mode front`）。实测 45°–84° 侧脸任务，正面参考比同角度合成脸 `sim_target` 高 0.15–0.24，且没有明显接缝；不要再为换脸额外生成 15°/75° 角度脸。角度脸目录保留，仅供旧流程/试验。
-
-君君这类“已有成品图、只换脸”的项目：
-
-```bash
-./scripts/py.sh scripts/run_face_swap_only.py \
-  --config run/project_junjun/config.json \
-  --source "/Volumes/.../君君待生成款式图" \
-  --run-dir run/project_junjun/face_swap_only --workers 2
-```
-
-- 只读 `人脸图` 正面和 `<sku>/待换脸图/`，不跑衣服生成；
-- 通过写 `<sku>/已换脸/`，人工确认写 `<sku>/已换脸_人工审核/`；
-- 独立 pilot 台账，unknown 不自动重发。
 
 ## 6. 审核台
 

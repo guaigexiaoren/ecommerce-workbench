@@ -32,7 +32,6 @@ cd ai-image-pipeline
 | mode | 用途 | 流程 |
 |---|---|---|
 | `generate` | 正常项目：生成换衣图 + 本地换脸 | stage → scan → prepare → generate → finalize → publish |
-| `face_only` | 已有成品，只换脸 | 直接跑 `run_face_swap_only.py`，写 `已换脸/` |
 | `repair` | 已有换衣成品，补换脸 | `refresh_faces.py` → `apply_face_refresh.py` |
 
 ## 字段
@@ -40,7 +39,7 @@ cd ai-image-pipeline
 | 字段 | 说明 |
 |---|---|
 | `name` | 项目名；也是 `run/projects/<name>/` 的目录名 |
-| `mode` | `generate` / `face_only` / `repair` |
+| `mode` | `generate` / `repair` |
 | `config` | 引擎配置路径（模型、阈值、root 等） |
 | `source` | NAS 源项目根目录 |
 | `run_dir` | 项目运行目录，默认 `run/projects/<name>` |
@@ -53,7 +52,6 @@ cd ai-image-pipeline
 | `options.generate` | 传给 `run_front_only_batch.py` 的参数 |
 | `options.finalize` | 传给 `finalize_with_inswapper.py` 的参数 |
 | `options.publish` | `apply_project` 可指定写回时用的项目名 |
-| `options.face_only` | 传给 `run_face_swap_only.py` 的参数 |
 
 `stage` 会把源目录规范化到 `<run_dir>/staging/<project_name>/`；引擎配置里的 `root` 要指向这个 staging 目录。旧项目（12.8/12.9）继续用 `layout: "legacy"`，没有迁移。
 
