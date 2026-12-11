@@ -29,7 +29,7 @@ class WatermarkAuditTest(unittest.TestCase):
         touch(ai / "成功对比图" / "1_AI.jpg")
         touch(ai / "成功对比图" / "2_AI.jpg")
         touch(ai / "成功对比图" / "4_对比.jpg")
-        touch(ai / "人工审核" / "3_AI_换人脸.jpg")
+        touch(ai / "人工审核" / "3_AI_人工调整.jpg")
         touch(ai / "确认图" / "1_AI_已处理_去水印.jpg")
         touch(ai / "需二次调整" / "2_AI_去水印.jpg")
 
@@ -39,14 +39,14 @@ class WatermarkAuditTest(unittest.TestCase):
     def test_candidate_filters(self):
         self.assertEqual(scan_candidates(self.source), [])
         review = scan_candidates(self.source, include_review=True)
-        self.assertEqual([p.name for p in review], ["3_AI_换人脸.jpg"])
+        self.assertEqual([p.name for p in review], ["3_AI_人工调整.jpg"])
 
     def test_route_flagged_preserves_actions(self):
-        src = self.sku / "AI成品" / "人工审核" / "3_AI_换人脸.jpg"
+        src = self.sku / "AI成品" / "人工审核" / "3_AI_人工调整.jpg"
         routed = route_flagged([src])
         self.assertEqual(
             routed[0],
-            self.sku / "AI成品" / "需二次调整" / "3_AI_换人脸_去水印.jpg",
+            self.sku / "AI成品" / "需二次调整" / "3_AI_人工调整_去水印.jpg",
         )
         self.assertTrue(routed[0].is_file())
 
