@@ -38,7 +38,6 @@ from probe_mask_swap import _metrics  # noqa: E402
 SOURCE_NAMES = ("variantB.png", "post_swap.png", "variantA.png", "variantC.png")
 DEFAULT_MODEL = Path.home() / ".insightface" / "models" / "inswapper_128.onnx"
 MIN_MODEL_BYTES = 100_000_000
-QC_FALLBACKS = ("gemini-3.8-flash", "gemini-3-flash", "gemini-3.1-pro-preview")
 
 
 
@@ -119,7 +118,7 @@ def main() -> int:
     parser.add_argument("--sharpen", choices=("off", "light", "strong"), default="off")
     parser.add_argument(
         "--qc-models", default="",
-        help="逗号分隔 QC 模型；默认主模型 + gemini-3.8-flash + gemini-3-pro",
+        help="逗号分隔 QC 备用模型；留空用项目配置的 llm_fallback_models",
     )
     parser.add_argument("--force", action="store_true")
     args = parser.parse_args()
@@ -137,6 +136,9 @@ def main() -> int:
     run_dir = Path(args.run_dir)
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
+    fallback = [
+        name.strip() for name in args.qc_models.split(",") if name.strip()
+    ] if args.qc_models else list(cfg.llm_fallback_models)
     pcfg = replace(
         cfg,
         db_path=out_dir / "pilot.db",
@@ -144,6 +146,7 @@ def main() -> int:
         cache_dir=out_dir / "cache",
         logs_dir=out_dir / "logs",
         daily_paid_call_limit=cfg.daily_paid_call_limit or 200,
+        llm_fallback_models=fallback,
     )
     pcfg.ensure_dirs()
     db.init_db(pcfg)
@@ -265,30 +268,16 @@ def main() -> int:
         }
 
         if not args.no_qc:
-            models = [cfg.llm_model]
-            extra = args.qc_models.split(",") if args.qc_models else QC_FALLBACKS
-            for name in extra:
-                name = name.strip()
-                if name and name not in models:
-                    models.append(name)
-            qc, call, used_model = None, None, cfg.llm_model
+            qc, call = None, None
             conn = db.connect(pcfg)
             conn.execute("PRAGMA foreign_keys=OFF")
             try:
-                for model in models:
-                    used_model = model
-                    qc, call = run_pilot_qc(
-                        conn, replace(pcfg, llm_model=model),
-                        task, dst, "inswapper_final",
-                    )
-                    if call.state == "succeeded" and qc is not None:
-                        break
-                    print(
-                        f"{tid}: QC {model} {call.state}，切换下一个模型",
-                        flush=True,
-                    )
+                qc, call = run_pilot_qc(
+                    conn, pcfg, task, dst, "inswapper_final",
+                )
             finally:
                 conn.close()
+            used_model = (call.model if call else "") or pcfg.llm_model
             item["qc_model"] = used_model
             if qc:
                 qc = dict(qc)

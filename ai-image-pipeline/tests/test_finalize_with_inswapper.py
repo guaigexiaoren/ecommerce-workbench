@@ -144,17 +144,26 @@ class FinalizeTest(unittest.TestCase):
         self.assertEqual(summary["results"][0]["status"], "pass")
         self.assertTrue((self.out_dir / f"task_{self.tid}" / "final.jpg").is_file())
 
-    def test_qc_falls_back_after_unknown(self):
-        qc_mock = MagicMock(side_effect=[
-            (None, api88.ApiResult(state="unknown", error="timeout")),
-            (pass_qc(), api88.ApiResult(state="succeeded")),
-        ])
+    def test_qc_uses_model_from_result(self):
+        qc_mock = MagicMock(return_value=(
+            pass_qc(), api88.ApiResult(state="succeeded", model="fallback-llm"),
+        ))
         code = self.run_main(qc_mock)
         self.assertEqual(code, 0)
-        self.assertEqual(qc_mock.call_count, 2)
+        self.assertEqual(qc_mock.call_count, 1)
         summary = json.loads((self.out_dir / "summary.json").read_text())
         self.assertEqual(summary["results"][0]["status"], "pass")
-        self.assertEqual(summary["results"][0]["qc_model"], "gemini-3.8-flash")
+        self.assertEqual(summary["results"][0]["qc_model"], "fallback-llm")
+
+    def test_qc_unknown_marks_task(self):
+        qc_mock = MagicMock(return_value=(
+            None, api88.ApiResult(state="unknown", error="timeout"),
+        ))
+        code = self.run_main(qc_mock)
+        self.assertEqual(code, 0)
+        self.assertEqual(qc_mock.call_count, 1)
+        summary = json.loads((self.out_dir / "summary.json").read_text())
+        self.assertEqual(summary["results"][0]["status"], "qc_unknown")
 
     def test_skip_face_does_not_rerun_qc(self):
         self.set_prompt(skip_face=True)

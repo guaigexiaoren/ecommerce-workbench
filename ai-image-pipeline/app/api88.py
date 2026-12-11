@@ -36,6 +36,7 @@ class ApiResult:
     image: bytes | None = None
     ext: str | None = None
     error: str = ""
+    model: str = ""
 
 
 def list_models(cfg: Config) -> tuple[set[str], str]:
@@ -100,8 +101,10 @@ def _finish(conn, call_id: int, state: str, status: int | None, error: str, resp
     conn.commit()
 
 
-def _save_response(cfg: Config, task_id: int, stage: str, attempt: int, raw: bytes) -> Path:
-    path = Path(cfg.artifacts_dir) / str(task_id) / f"{stage}_a{attempt}_response.txt"
+def _save_response(cfg: Config, task_id: int, stage: str, attempt: int,
+                   raw: bytes, call_id: int | None = None) -> Path:
+    suffix = f"_{call_id}" if call_id is not None else ""
+    path = Path(cfg.artifacts_dir) / str(task_id) / f"{stage}_a{attempt}{suffix}_response.txt"
     atomic_write(path, raw)
     return path
 
@@ -111,7 +114,7 @@ def _error_text(status: int, raw: bytes) -> str:
     return f"HTTP {status}: {text[:500]}"
 
 
-def paid_chat(
+def _paid_once(
     conn,
     cfg: Config,
     *,
@@ -122,9 +125,9 @@ def paid_chat(
     body: dict,
     expect: str,
 ) -> ApiResult:
-    """expect: 'image' 或 'text'。"""
+    """单次付费调用；expect: 'image' 或 'text'。"""
     if not cfg.api_key:
-        return ApiResult(state="failed_known", error="未配置 API88_KEY")
+        return ApiResult(state="failed_known", error="未配置 API88_KEY", model=model)
     if cfg.daily_paid_call_limit > 0:
         paid_today = conn.execute(
             "SELECT COUNT(*) AS n FROM api_calls "
@@ -135,6 +138,7 @@ def paid_chat(
             return ApiResult(
                 state="failed_known",
                 error=f"达到每日付费调用上限 {cfg.daily_paid_call_limit}",
+                model=model,
             )
 
     endpoint = cfg.base_url + "/chat/completions"
@@ -153,6 +157,7 @@ def paid_chat(
     )
     conn.commit()
 
+    body["model"] = model
     try:
         status, raw = _post_json(endpoint, cfg.api_key, body, cfg.request_timeout_seconds)
     except Exception as exc:  # noqa: BLE001
@@ -162,7 +167,7 @@ def paid_chat(
             state, error = "unknown", f"request state unknown: {exc}"
         log.warning("88API %s/%s 调用失败(%s): %s", stage, model, state, exc)
         _finish(conn, call_id, state, None, error, None)
-        return ApiResult(state=state, error=error)
+        return ApiResult(state=state, error=error, model=model)
 
     raw_text = raw.decode("utf-8", "replace")
     text = extract_assistant_text(raw_text) if expect == "text" else raw_text
@@ -189,7 +194,7 @@ def paid_chat(
     response_path = None
     if task_id is not None:
         try:
-            response_path = str(_save_response(cfg, task_id, stage, attempt, raw))
+            response_path = str(_save_response(cfg, task_id, stage, attempt, raw, call_id))
         except Exception as exc:  # noqa: BLE001
             log.warning("保存原始响应失败: %s", exc)
 
@@ -198,8 +203,62 @@ def paid_chat(
         log.warning("88API %s/%s 结果 %s: %s", stage, model, state, error)
     return ApiResult(
         state=state, http_status=status, text=text,
-        image=image_data, ext=ext, error=error,
+        image=image_data, ext=ext, error=error, model=model,
     )
+
+
+def _fallback_models(cfg: Config, primary: str, expect: str) -> list[str]:
+    raw = (
+        getattr(cfg, "image_fallback_models", [])
+        if expect == "image"
+        else getattr(cfg, "llm_fallback_models", [])
+    )
+    models = [primary]
+    for item in raw or []:
+        name = str(item).strip()
+        if name and name not in models:
+            models.append(name)
+    return models
+
+
+def paid_chat(
+    conn,
+    cfg: Config,
+    *,
+    task_id: int | None,
+    stage: str,
+    attempt: int,
+    model: str,
+    body: dict,
+    expect: str,
+) -> ApiResult:
+    """付费调用：失败重试 + 自动切模型。
+
+    - failed_known：重试 retry_failed_known 次，再换下一个模型；
+    - unknown：默认立即返回（避免重复计费）；只有 retry_unknown=true 才继续；
+    - 模型顺序：主模型 + image_fallback_models / llm_fallback_models。
+    """
+    if not cfg.api_key:
+        return ApiResult(state="failed_known", error="未配置 API88_KEY", model=model)
+    retry_failed = max(0, int(getattr(cfg, "retry_failed_known", 1)))
+    retry_unknown = bool(getattr(cfg, "retry_unknown", False))
+    last: ApiResult | None = None
+    for candidate in _fallback_models(cfg, model, expect):
+        if candidate != model:
+            log.info("88API %s 切换模型 %s -> %s", stage, model, candidate)
+        for _ in range(retry_failed + 1):
+            last = _paid_once(
+                conn, cfg,
+                task_id=task_id, stage=stage, attempt=attempt,
+                model=candidate, body=body, expect=expect,
+            )
+            if last.state == "succeeded":
+                return last
+            if last.state == "unknown" and not retry_unknown:
+                return last
+            if str(last.error or "").startswith("达到每日付费调用上限"):
+                return last
+    return last or ApiResult(state="failed_known", error="没有可用模型", model=model)
 
 
 def _extract_sse_text(raw: str) -> str:

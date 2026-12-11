@@ -37,7 +37,6 @@ from face_identity_check import faces_any, load_bgr, pick_face  # noqa: E402
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp"}
 DEFAULT_MODEL = Path.home() / ".insightface" / "models" / "inswapper_128.onnx"
 MIN_MODEL_BYTES = 100_000_000
-QC_FALLBACKS = ("gemini-3.8-flash", "gemini-3-flash", "gemini-3.1-pro-preview")
 
 
 def _json(value, default):
@@ -278,23 +277,11 @@ def process_entry(entry: dict, app, swapper, pcfg, conn_qc, args) -> dict:
     pseudo = dict(entry.get("references") or {})
     pseudo["id"] = entry["task_id"]
     pseudo["model_path"] = str(source)
-    models = [pcfg.llm_model]
-    extra = args.qc_models.split(",") if args.qc_models else QC_FALLBACKS
-    for name in extra:
-        name = name.strip()
-        if name and name not in models:
-            models.append(name)
-    qc, call, used_model = None, None, pcfg.llm_model
-    for model in models:
-        used_model = model
-        qc, call = qc_swapped_base(
-            conn_qc, replace(pcfg, llm_model=model), pseudo, out, ref_path,
-            stage="face_refresh_qc",
-        )
-        if call.state == "succeeded" and qc is not None:
-            break
-        print(f"{entry['key']}: QC {model} {call.state}，切换下一个模型", flush=True)
-    result["qc_model"] = used_model
+    qc, call = qc_swapped_base(
+        conn_qc, pcfg, pseudo, out, ref_path,
+        stage="face_refresh_qc",
+    )
+    result["qc_model"] = (call.model if call else "") or pcfg.llm_model
     if call is not None and call.state == "unknown" and qc is None:
         result.update(status="qc_unknown", error=call.error)
         return result
@@ -331,7 +318,7 @@ def main() -> int:
     parser.add_argument("--no-qc", action="store_true")
     parser.add_argument(
         "--qc-models", default="",
-        help="逗号分隔 QC 模型；默认主模型 + gemini-3.8-flash + gemini-3-pro",
+        help="逗号分隔 QC 备用模型；留空用项目配置的 llm_fallback_models",
     )
     parser.add_argument("--qc-min-sim", type=float, default=0.55)
     parser.add_argument("--qc-max-pose", type=float, default=10.0)
@@ -377,12 +364,16 @@ def main() -> int:
     app.prepare(ctx_id=-1, det_size=(1024, 1024))
     swapper = get_model(str(model_path), providers=["CPUExecutionProvider"])
 
+    fallback = [
+        name.strip() for name in args.qc_models.split(",") if name.strip()
+    ] if args.qc_models else list(cfg.llm_fallback_models)
     pcfg = replace(
         cfg,
         db_path=out_dir / "pilot.db",
         artifacts_dir=out_dir / "artifacts",
         cache_dir=out_dir / "cache",
         logs_dir=out_dir / "logs",
+        llm_fallback_models=fallback,
     )
     pcfg.ensure_dirs()
     db.init_db(pcfg)

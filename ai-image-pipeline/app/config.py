@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import os
 import secrets
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -39,6 +39,10 @@ class Config:
     prompt_dir: Path
     web_dir: Path
     api_key: str
+    image_fallback_models: list[str] = field(default_factory=list)
+    llm_fallback_models: list[str] = field(default_factory=list)
+    retry_failed_known: int = 1
+    retry_unknown: bool = False
     auto_publish: bool = False
     prompt_version: str = "one_shot_v1"
     watermark_model: str = "gemini-nano-banana-2.1"
@@ -126,6 +130,16 @@ def load_config(path: str | os.PathLike | None = None) -> Config:
         prompt_dir=PROJECT_ROOT / "config" / "prompts",
         web_dir=PROJECT_ROOT / "app" / "web",
         api_key=os.environ.get("API88_KEY", "").strip(),
+        image_fallback_models=[
+            str(x).strip() for x in (raw.get("image_fallback_models") or [])
+            if str(x).strip()
+        ],
+        llm_fallback_models=[
+            str(x).strip() for x in (raw.get("llm_fallback_models") or [])
+            if str(x).strip()
+        ],
+        retry_failed_known=max(0, int(raw.get("retry_failed_known", 1))),
+        retry_unknown=bool(raw.get("retry_unknown", False)),
         auto_publish=bool(raw.get("auto_publish", False)),
         prompt_version=str(raw.get("prompt_version", "one_shot_v1")),
         watermark_model=(
