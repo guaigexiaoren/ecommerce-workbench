@@ -141,7 +141,8 @@ def _clip(text: str, limit: int = 56) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
-def qc_lines(qc: dict, overall: str, skip_face: bool) -> tuple[str, list[str], tuple[int, int, int]]:
+def qc_lines(qc: dict, overall: str, skip_face: bool,
+             note: str | None = None) -> tuple[str, list[str], tuple[int, int, int]]:
     """返回 (状态, 底部文案行, 颜色)。状态是 pass/manual_pass/fail/uncertain。"""
     items = qc.get("items") or {}
     total = len(items) or (7 if skip_face else 8)
@@ -176,7 +177,12 @@ def qc_lines(qc: dict, overall: str, skip_face: bool) -> tuple[str, list[str], t
     if len(uncertain) > 4:
         lines.append(f"+ 还有 {len(uncertain) - 4} 项待确认")
     if not lines:
-        lines.append("? 质检结果待人工确认")
+        if skip_face:
+            lines.append("? 本次不换脸，衣服已生成，待人工确认")
+        elif note:
+            lines.append(f"? {_clip(note, 56)}")
+        else:
+            lines.append("? 质检结果待人工确认")
     return "uncertain", lines, COLOR_UNCERTAIN
 
 
@@ -248,7 +254,14 @@ def build_sheet(task, out_path: str | Path) -> Path:
     overall = task["qc_overall"] or qc.get("overall") or "uncertain"
     if task["status"] == "DONE" and overall not in ("pass", "manual_pass"):
         overall = "manual_pass"
-    status, lines, color = qc_lines(qc, overall, bool(prompts.get("skip_face")))
+    try:
+        last_error = task["last_error"]
+    except (KeyError, IndexError):
+        last_error = ""
+    status, lines, color = qc_lines(
+        qc, overall, bool(prompts.get("skip_face")),
+        note=str(last_error or "") or None,
+    )
     label = status_label(status)
 
     face_path, face_note = select_face(task, prompts)

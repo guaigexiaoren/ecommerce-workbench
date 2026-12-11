@@ -127,6 +127,14 @@ class ReviewSheetTest(unittest.TestCase):
         no_face = {"items": {n: {"verdict": "pass", "severity": 1} for n in NO_FACE_NAMES}}
         self.assertEqual(qc_lines(no_face, "pass", True)[1], ["√ 质检通过（7/7）"])
 
+    def test_qc_lines_uncertain_note(self):
+        status, lines, _ = qc_lines({}, "uncertain", True)
+        self.assertEqual(status, "uncertain")
+        self.assertIn("本次不换脸", lines[0])
+        status, lines, _ = qc_lines({}, "uncertain", False, note="质检未完成")
+        self.assertEqual(status, "uncertain")
+        self.assertIn("质检未完成", lines[0])
+
     def test_qc_lines_fail_limit(self):
         qc = {"items": {n: {"verdict": "fail", "severity": 2, "reason": "问题"} for n in QC_NAMES}}
         self.assertEqual(qc_lines(qc, "fail", False)[0], "fail")

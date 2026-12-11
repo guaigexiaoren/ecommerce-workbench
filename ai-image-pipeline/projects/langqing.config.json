@@ -13,7 +13,7 @@
   "prompt_version": "one_shot_v1",
   "face_defer": true,
   "max_rounds": 2,
-  "concurrency": 1,
+  "concurrency": 2,
   "scan_interval_seconds": 60,
   "settle_seconds": 0,
   "request_timeout_seconds": 600,
