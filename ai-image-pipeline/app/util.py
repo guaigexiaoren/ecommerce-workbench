@@ -246,6 +246,49 @@ def atomic_write(path: str | Path, data: bytes) -> None:
                 pass
 
 
+def save_jpeg_atomic(path: str | Path, data: bytes, quality: int = 95) -> None:
+    """把任意图片字节转成 JPEG 后原子写入；不缩放。"""
+    import io
+
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        from PIL import Image
+
+        with Image.open(io.BytesIO(data)) as img:
+            rgb = img.convert("RGB")
+            buf = io.BytesIO()
+            rgb.save(buf, format="JPEG", quality=quality, optimize=True)
+        atomic_write(p, buf.getvalue())
+        return
+    except Exception:  # Pillow 不可用/解码失败时走 sips
+        pass
+
+    if IS_WINDOWS:
+        atomic_write(p, data)
+        return
+    fd, src = tempfile.mkstemp(dir=str(p.parent), prefix=p.name + ".", suffix=".src")
+    fd2, dst = tempfile.mkstemp(dir=str(p.parent), prefix=p.name + ".", suffix=".jpg")
+    os.close(fd2)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        subprocess.run(
+            ["sips", "-s", "format", "jpeg", src, "--out", dst],
+            check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        atomic_write(p, Path(dst).read_bytes())
+    except Exception:
+        atomic_write(p, data)
+    finally:
+        for tmp in (src, dst):
+            if os.path.exists(tmp):
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+
+
 def cleanup_cache(cache_dir: str | Path, max_age_days: int = 30) -> int:
     """删除超过 max_age_days 未使用的缓存文件，避免无限增长。"""
     root = Path(cache_dir)

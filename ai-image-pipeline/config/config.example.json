@@ -3,7 +3,7 @@
   "base_url": "https://api.88api.net/v1",
   "fallback_base_url": "https://api.88api.net/v1",
   "image_model": "gemini-3-pro-image",
-  "watermark_model": "gemini-3.1-flash-image",
+  "watermark_model": "gemini-nano-banana-2.1",
   "image_resolution": "2K",
   "llm_model": "gemini-3.8-flash",
   "generation_mode": "one_shot",
@@ -34,5 +34,6 @@
   },
   "test_mode": {
     "force_qc_fail": false
-  }
+  },
+  "face_defer": true
 }

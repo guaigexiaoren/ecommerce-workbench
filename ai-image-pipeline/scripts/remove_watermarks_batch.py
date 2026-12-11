@@ -15,7 +15,7 @@ from app.config import load_config
 from app.prompts import build_chat_body
 from app.util import atomic_write, best_aspect_ratio
 
-PROMPT = """只做一件事：去除图片中央的白色 "CESTM" 水印文字，其他内容完全不变。
+PROMPT = """只做一件事：去除图片中的品牌/活动文字水印（例如白色或浅色的 "CESTM"、"LUGINGYI" 等），其他内容完全不变。
 必须保持：人物五官、发型、表情、姿势、衣服款式/颜色/纹理、背景、构图、裁切、光线、画幅与原图一致。
 水印覆盖的位置按周围衣服和背景自然补全；不要新增任何文字、字母、logo、水印、边框；不要改变人物身份或姿势。
 只输出一张修改后的写实图片。"""

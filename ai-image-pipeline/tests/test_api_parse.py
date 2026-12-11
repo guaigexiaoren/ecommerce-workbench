@@ -55,6 +55,18 @@ class ParseImageTest(unittest.TestCase):
         self.assertIsNotNone(parse_image(text))
 
 
+class SseTest(unittest.TestCase):
+    def test_extract_sse_delta(self):
+        chunks = [
+            {"choices": [{"delta": {"content": '{"a"'}}]},
+            {"choices": [{"delta": {"content": ":1}"}}]},
+        ]
+        raw = ": PING\n\n" + "\n\n".join(
+            "data: " + json.dumps(c) for c in chunks
+        ) + "\n\ndata: [DONE]\n"
+        self.assertEqual(extract_assistant_text(raw), '{"a":1}')
+
+
 class ChatBodyTest(unittest.TestCase):
     def test_gemini_image_gets_resolution(self):
         with tempfile.TemporaryDirectory() as td:

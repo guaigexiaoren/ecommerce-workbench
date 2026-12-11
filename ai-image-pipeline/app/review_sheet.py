@@ -269,6 +269,8 @@ def build_sheet(task, out_path: str | Path) -> Path:
     gen = str(prompts.get("generation_face") or task["face_path"] or "")
     if gen:
         face_stem = Path(gen).stem
+        if face_stem.startswith(("synthetic_face", "final_clean")):
+            face_stem = f"生成脸（{prompts.get('face_view') or '对应角度'}）"
     title = _clip(f"{task['sku']} / 底图 {base_no} / {face_stem or model_name}", 72)
     draw.text((30, 16), title, font=_font(34, bold=True), fill=(20, 20, 20))
 

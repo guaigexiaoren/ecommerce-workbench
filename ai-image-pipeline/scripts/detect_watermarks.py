@@ -15,7 +15,7 @@ from app.config import load_config
 from app.prompts import build_chat_body
 
 PROMPT = """你是图片检查员。下面按顺序给你 {n} 张电商成品图。
-请逐张判断：图中是否含有明显的白色 "CESTM" 水印文字（横跨人物身体或背景的大号白色字母）。
+请逐张判断：图中是否含有明显的品牌/活动文字水印（例如白色或浅色的 "CESTM"、"LUGINGYI" 等横跨人物身体或背景的文字）。
 只输出 JSON 数组，不要解释，不要 Markdown 代码围栏。格式：
 [{{"index": 1, "has_watermark": true}}, {{"index": 2, "has_watermark": false}}]
 每张图必须有一项。"""
@@ -47,6 +47,9 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="批量检测 CESTM 水印")
     parser.add_argument("--config", required=True)
     parser.add_argument("--batch", type=int, default=6)
+    parser.add_argument("--only-pass", action="store_true",
+                        help="只检测 QC 通过/人工通过的成品")
+    parser.add_argument("--ids", default="", help="逗号分隔任务 ID；只检测这些任务")
     parser.add_argument("--out", required=True)
     args = parser.parse_args()
 
@@ -55,9 +58,14 @@ def main() -> int:
     conn = db.connect(cfg)
     try:
         rows = conn.execute(
-            "SELECT id, project, final_path, model_path FROM tasks "
+            "SELECT id, project, final_path, model_path, qc_overall FROM tasks "
             "WHERE final_path IS NOT NULL ORDER BY id"
         ).fetchall()
+        if args.only_pass:
+            rows = [r for r in rows if r["qc_overall"] in ("pass", "manual_pass")]
+        if args.ids.strip():
+            wanted = {int(x) for x in args.ids.split(",") if x.strip()}
+            rows = [r for r in rows if r["id"] in wanted]
         items = [r for r in rows if Path(r["final_path"]).is_file()]
         results: dict[int, bool | None] = {}
         for start in range(0, len(items), args.batch):

@@ -202,8 +202,36 @@ def paid_chat(
     )
 
 
+def _extract_sse_text(raw: str) -> str:
+    """兼容部分模型强制返回 SSE：拼接 choices[0].delta.content。"""
+    parts = []
+    for line in raw.splitlines():
+        line = line.strip()
+        if not line.startswith("data:"):
+            continue
+        data = line[5:].strip()
+        if not data or data == "[DONE]":
+            continue
+        try:
+            obj = json.loads(data)
+        except Exception:
+            continue
+        choices = obj.get("choices") if isinstance(obj, dict) else None
+        if not isinstance(choices, list) or not choices:
+            continue
+        delta = choices[0].get("delta") if isinstance(choices[0], dict) else None
+        content = delta.get("content") if isinstance(delta, dict) else None
+        if isinstance(content, str):
+            parts.append(content)
+    return "".join(parts)
+
+
 def extract_assistant_text(raw: str) -> str:
     """从 OpenAI 兼容响应里取 choices[0].message.content 的文本。"""
+    if "data:" in raw:
+        sse_text = _extract_sse_text(raw)
+        if sse_text:
+            return sse_text
     try:
         obj = json.loads(raw)
     except Exception:

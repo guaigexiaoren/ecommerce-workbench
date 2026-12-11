@@ -123,7 +123,7 @@ py -3.11 -m pip install Pillow
 {
   "root": "素材",
   "image_model": "gemini-3-pro-image",
-  "watermark_model": "gemini-3.1-flash-image",
+  "watermark_model": "gemini-nano-banana-2.1",
   "image_resolution": "2K",
   "llm_model": "gemini-3.8-flash",
   "generation_mode": "one_shot",
@@ -196,6 +196,70 @@ cd ai-image-pipeline
 7. **不合格**：失败原因写回一次生成提示词，最多重跑 1 次（`max_rounds=2`）；仍不合格进待复核。
 8. **付费安全**：每次付费请求先写 `api_calls(prepared→sent)`；超时/断连/5xx/解析失败记为 `unknown`，任务转 `UNKNOWN_BILLING`，**绝不自动重发**。
 9. **对比产物**：生成成功就立即保存 `<模特名>_AI.jpg`（先放 `AI成品/人工审核/`），QC 后补四格 `<模特名>_对比.jpg`（本次人脸 / 衣服正面 / 模特原图 / AI 成品）。pass/manual_pass 两张图进 `AI成品/成功对比图/`；fail/uncertain 两张图进 `AI成品/人工审核/`。失败红框+问题说明，通过绿色，待定黄色。人工通过后两张图会自动移到成功对比图并刷新为绿色。
+
+### 5.1 人脸失败修复流程（A/B/C）
+
+正常流水线仍是一次性出图。若 QC 的 `face_identity` 失败，用正式修复命令：
+
+```bash
+python scripts/face_flow_repair.py \
+  --config run/project_12.8/config.json \
+  --source "/Volumes/AI作图/内部项目/AI 项目/12.8/浪清待生成款式图" \
+  --workers 7
+```
+
+流程：
+
+1. 只取 `人脸图/1_正面` 作为唯一身份基准；
+2. 看模特图的角度/表情/光线，用正面生成一张同角度/表情的目标人脸；
+3. **A**：生成脸 + 模特图 + 上装/下装/细节 → 一次性出图；
+4. A 脸不过 → **B**：短提示词换脸（`将【图1】中人物改为【图2】的人物`），失败用加强版重试 → 换脸底图 + 衣服图 → 一次性出图；
+5. B 出图丢脸 → **C**：对 B 成品再做一次强换脸（只换脸，保持衣服/姿势/背景）；
+6. QC：`face_identity` + 衣服/背景/光影等；`person_identity_pose` 单独失败不算失败（可人工通过）。
+
+修复结果会更新任务表、重建四格对比图，并发布到真实 NAS 的 `成功对比图/`。默认自动选所有 `face_identity` 失败任务，也可用 `--ids` 指定。`--no-publish` 只跑不写回。
+
+### 5.2 新项目：单正面 + 只换脸
+
+后续项目只需要 **一张正面人脸**，多角度目录可选且不参与生成。
+
+```bash
+# 1) stage 只保留一张正面（周粥示例）
+python scripts/stage_project.py --source "/Volumes/.../周粥待生成款式图" \
+  --run run/project_zhouzhou --project-name 周粥待生成款式图 \
+  --front-only --min-whole 1 --min-detail 3 --min-clothing 7 \
+  --min-faces 1 --max-faces 1 --force
+
+# 2) 选脸（只判断可见性）+ 服装分析，写 prompt_json
+python scripts/prepare_tasks.py --config run/project_zhouzhou/config.json \
+  --all-pending --workers 2 --ignore-swappable
+
+# 3) 正面生成脸 A/B/C；失败回退正面真实脸
+python scripts/run_front_only_batch.py --config run/project_zhouzhou/config.json \
+  --ids 1,2,3 --workers 2 --out-dir run/project_zhouzhou/face_flow \
+  --real-face-fallback
+
+# 4) 只写回 clean，并发布到真实项目
+python scripts/apply_face_flow_results.py --config run/project_zhouzhou/config.json \
+  --source "/Volumes/.../周粥待生成款式图" --run-dir run/project_zhouzhou/face_flow
+```
+
+- `--ignore-swappable` 只按“脸是否可见”决定 skip；墨镜/局部遮挡仍尝试换脸，失败进人工。
+- 完全遮挡、没有换脸价值的任务走无脸一次性出图，结果放 `人工审核/`，不冒充成功。
+- **inswapper 固定用正面脸参考**（`--face-mode front`）。实测 45°–84° 侧脸任务，正面参考比同角度合成脸 `sim_target` 高 0.15–0.24，且没有明显接缝；不要再为换脸额外生成 15°/75° 角度脸。角度脸目录保留，仅供旧流程/试验。
+
+君君这类“已有成品图、只换脸”的项目：
+
+```bash
+python scripts/run_face_swap_only.py \
+  --config run/project_junjun/config.json \
+  --source "/Volumes/.../君君待生成款式图" \
+  --run-dir run/project_junjun/face_swap_only --workers 2
+```
+
+- 只读 `人脸图` 正面和 `<sku>/待换脸图/`，不跑衣服生成；
+- 通过写 `<sku>/已换脸/`，人工确认写 `<sku>/已换脸_人工审核/`；
+- 独立 pilot 台账，unknown 不自动重发。
 
 ## 6. 审核台
 

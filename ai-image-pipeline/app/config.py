@@ -41,7 +41,7 @@ class Config:
     api_key: str
     auto_publish: bool = False
     prompt_version: str = "one_shot_v1"
-    watermark_model: str = "gemini-3.1-flash-image"
+    watermark_model: str = "gemini-nano-banana-2.1"
     daily_paid_call_limit: int = 0
     max_one_shot_refs: int = 14
     max_writer_refs: int = 9
@@ -54,6 +54,11 @@ class Config:
     min_face_images: int = 4
     ps_max_upload_mb: int = 25
     nas_dir: str = ""
+    face_angle_mode: str = "bucket"
+    face_policy: str = "real_front"
+    try_variant_a: bool = True
+    mask_model_face: bool = False
+    face_defer: bool = False
 
     def ensure_dirs(self) -> None:
         for d in (self.run_dir, self.artifacts_dir, self.cache_dir, self.logs_dir):
@@ -121,8 +126,8 @@ def load_config(path: str | os.PathLike | None = None) -> Config:
         auto_publish=bool(raw.get("auto_publish", False)),
         prompt_version=str(raw.get("prompt_version", "one_shot_v1")),
         watermark_model=(
-            str(raw.get("watermark_model", "gemini-3.1-flash-image")).strip()
-            or "gemini-3.1-flash-image"
+            str(raw.get("watermark_model", "gemini-nano-banana-2.1")).strip()
+            or "gemini-nano-banana-2.1"
         ),
         daily_paid_call_limit=max(0, int(raw.get("daily_paid_call_limit", 0))),
         max_one_shot_refs=max(1, int(raw.get("max_one_shot_refs", 14))),
@@ -136,6 +141,11 @@ def load_config(path: str | os.PathLike | None = None) -> Config:
         min_face_images=max(0, int(raw.get("min_face_images", 4))),
         ps_max_upload_mb=max(1, int(raw.get("ps_max_upload_mb", 25))),
         nas_dir=str(raw.get("nas_dir", "")).strip(),
+        face_angle_mode=str(raw.get("face_angle_mode", "bucket")).strip() or "bucket",
+        face_policy=str(raw.get("face_policy", "real_front")).strip() or "real_front",
+        try_variant_a=bool(raw.get("try_variant_a", True)),
+        mask_model_face=bool(raw.get("mask_model_face", False)),
+        face_defer=bool(raw.get("face_defer", False)),
     )
     cfg.ensure_dirs()
     return cfg

@@ -178,6 +178,68 @@ def _length_line(hint: dict | None) -> str:
     return "；".join(parts)
 
 
+def build_face_first_prompt(
+    cfg, task, plan: list[dict], analysis: dict, face_view: str | None = None,
+) -> str:
+    """图1=人脸、图2=底图、图3+=服装的一次性提示词。"""
+    if len(plan) < 3 or plan[0].get("kind") != "face" or plan[1].get("kind") != "model":
+        return ""
+    from .prompts import read_prompt_file
+
+    base = read_prompt_file(cfg, "pilot/one_shot_face_first.md").strip()
+    table = "\n".join(f"图{x['index']} = {x['label']}" for x in plan)
+    top_kw = _kw_line((analysis.get("garment_keywords") or {}).get("top"))
+    bottom_kw = _kw_line((analysis.get("garment_keywords") or {}).get("bottom"))
+    top_len = _length_line((analysis.get("length_hint") or {}).get("top"))
+    bottom_len = _length_line((analysis.get("length_hint") or {}).get("bottom"))
+    extra_refs = [f"图{x['index']}" for x in plan if x.get("kind") == "overall_extra"]
+    if extra_refs:
+        texture_line = (
+            f"面料质感优先参考{'、'.join(extra_refs)}（上身效果/补充参考图）：保持自然平整，"
+            "保留参考图可见的材质纹理与缝线（如绗缝、条纹、格纹），方向和间距一致；禁止夸张褶皱、起球、破损。"
+        )
+    else:
+        texture_line = (
+            "面料质感以整体图和细节图为准：保持自然平整，保留参考图可见的材质纹理与缝线（如绗缝、条纹、格纹），"
+            "方向和间距一致；禁止夸张褶皱、起球、破损。"
+        )
+    if task["task_type"] == TOP:
+        replace_line = "只替换图2 人物的上装；下装、鞋、包、配饰、手持物品保持图2 原样。"
+    elif task["task_type"] == BOTTOM:
+        replace_line = "只替换图2 人物的下装；上装、鞋、包、配饰、手持物品保持图2 原样。"
+    else:
+        replace_line = "替换图2 人物的上装和下装；鞋、包、配饰、手持物品保持图2 原样。"
+    return f"""{base}
+
+# 参考图编号
+{table}
+
+# 替换范围
+{replace_line}
+
+# 服装关键词（必须逐项还原）
+上装：{top_kw or "以上装整体图为准"}
+下装：{bottom_kw or "以下装整体图为准"}
+
+# 长度/版型（必须遵守）
+上装：{top_len or "以上装整体图比例为准，不自行改短/加长"}
+下装：{bottom_len or "以下装整体图比例为准，不自行改短/加长"}
+
+# 面料质感（必须遵守）
+{texture_line}
+
+# 参考图使用边界
+- 图3 及之后的参考图中，若某张是真人上身效果图（图中有人穿着这件衣服），只用于核对衣长、裤长、腰线、下摆位置、版型比例和面料质感；不要参考其中人物的脸、发型、肤色、身材、背景和姿势，服装本体以平铺整体图和细节图为准。
+
+# 要求
+1. 服装穿着合身自然；图2 原来的上装/下装不再出现；鞋、包、配饰、手持物品保持不变。
+2. 服装的版型、颜色、面料、图案、纽扣、拉链、口袋、纹理必须与参考图一致；不得改成其他款式；原服装的领口、袖口、下摆、腰头、纽扣、拉链、口袋、松紧带、纹理必须彻底移除，不得残留；不要出现水印。
+3. 姿势、场景、光线、角度、构图、裁切参考图2。
+4. 不得新增包、帽子、首饰、腰带；禁止多手多腿、重复衣物、悬浮布料。
+5. 超写实电商摄影，85mm f/1.8，自然光影，高清材质细节；禁止文字、水印、边框、拼图。
+"""
+
+
 def build_one_shot_prompt(task, plan: list[dict], analysis: dict,
                           face_view: str | None = None,
                           skip_face: bool = False) -> str:
