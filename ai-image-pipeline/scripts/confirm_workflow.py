@@ -73,6 +73,10 @@ DETAIL_SLOTS = {
     "模特6": (-4, 18460, 1449, 1917),
 }
 SIZE_CHART_RECT = (56, 3085, 1325, 483)
+SIZE_CHART_WIDTH = SIZE_CHART_RECT[2]
+SIZE_CHART_MIN_HEIGHT = SIZE_CHART_RECT[3]
+SIZE_CHART_MAX_HEIGHT = 1800
+SIZE_CHART_BOTTOM = SIZE_CHART_RECT[1] + SIZE_CHART_RECT[3]
 MANUAL_MARK = "AI处理不了"
 WHITE_ROW_TOPS = (4000, 4626, 5249)
 WHITE_BOTTOM = 5836
@@ -538,6 +542,26 @@ def _fit_contain(im: Image.Image, size, max_upscale: float = 2.0):
     return im
 
 
+def _stack_size_images(parts, gap: int = 12) -> Image.Image:
+    """多张尺码图上下拼成一张，宽度取最大值，水平居中。"""
+    width = max(im.width for im in parts)
+    height = sum(im.height for im in parts) + gap * (len(parts) - 1)
+    canvas = Image.new("RGB", (width, height), "white")
+    y = 0
+    for im in parts:
+        canvas.paste(im, ((width - im.width) // 2, y))
+        y += im.height + gap
+    return canvas
+
+
+def _size_chart_height(size, slot_width: int = SIZE_CHART_WIDTH,
+                       min_height: int = SIZE_CHART_MIN_HEIGHT,
+                       max_height: int = SIZE_CHART_MAX_HEIGHT) -> int:
+    """多张尺码图按槽位宽度铺满时需要的画布高度。"""
+    scale = min(slot_width / size[0], 2.0)  # 与 _fit_contain 的 max_upscale 一致
+    return max(min_height, min(max_height, round(size[1] * scale)))
+
+
 def _prune_ratio_variants(out_dir: Path, chosen: dict, sku: str, ratio: str):
     if not out_dir.is_dir():
         return
@@ -676,8 +700,19 @@ def detail_cuts(nw: int, nd: int, nm: int):
     return cuts
 
 
-def shift_y(y: int, cuts) -> int:
-    return y - sum(b - a for a, b in cuts if b <= y)
+def shift_y(y: int, cuts, extend_y: int = 0, extend_dy: int = 0) -> int:
+    extra = extend_dy if extend_y and y > extend_y else 0
+    return y + extra - sum(b - a for a, b in cuts if b <= y)
+
+
+def _insert_white_rows(im: Image.Image, y: int, count: int) -> Image.Image:
+    if count <= 0:
+        return im
+    w, h = im.size
+    out = Image.new("RGB", (w, h + count), "white")
+    out.paste(im.crop((0, 0, w, y)), (0, 0))
+    out.paste(im.crop((0, y, w, h)), (0, y + count))
+    return out
 
 
 def remove_vertical_ranges(im: Image.Image, cuts):
@@ -701,7 +736,7 @@ def remove_vertical_ranges(im: Image.Image, cuts):
 
 
 def run_detail_layers(work: Path, out_psd: Path, items, moves, crop_height: int,
-                      texts=None) -> None:
+                      texts=None, extend=None) -> None:
     job = _psd_job(ROOT / "scripts" / "psd_detail_layers.jsx", {
         "template": str(DETAIL_TEMPLATE),
         "hide": DETAIL_HIDE,
@@ -710,6 +745,7 @@ def run_detail_layers(work: Path, out_psd: Path, items, moves, crop_height: int,
         "moves": moves,
         "texts": texts or [],
         "crop_height": crop_height,
+        "extend": extend or {},
     }, work)
     proc = _run(["osascript", "-e",
                  f'tell application "Adobe Photoshop 2025" to do javascript file POSIX file "{job}"'],
@@ -782,6 +818,7 @@ def detail(source: Path, skus, dry_run: bool, force: bool,
         details = _images_in(clothes / "上装" / "细节", True, min_long=400) + \
             _images_in(clothes / "下装" / "细节", True, min_long=400)
         charts = _images_in(clothes / "尺码表", min_long=400)
+        chart_height = SIZE_CHART_MIN_HEIGHT
         if info.size_images:
             charts = []
             if len(info.size_images) == 1:
@@ -791,23 +828,20 @@ def detail(source: Path, skus, dry_run: bool, force: bool,
                 path.write_bytes(data)
                 charts = [path]
             else:
-                # 两张尺寸图上下拼成一张，再放进 PSD 的 尺码表 组
+                # 多张尺寸图上下拼成一张；槽位按内容加高，避免文字被压小
                 size_parts = []
                 for data, _ in info.size_images:
                     with Image.open(io.BytesIO(data)) as im:
                         size_parts.append(im.convert("RGB"))
-                width = max(im.width for im in size_parts)
-                gap = 12
-                height = sum(im.height for im in size_parts) + gap * (len(size_parts) - 1)
-                canvas = Image.new("RGB", (width, height), "white")
-                y = 0
-                for im in size_parts:
-                    canvas.paste(im, ((width - im.width) // 2, y))
-                    y += im.height + gap
+                canvas = _stack_size_images(size_parts)
+                chart_height = _size_chart_height(canvas.size)
                 path = work_root / sku_dir.name / "detail_layers" / "尺码图_xlsx_combined.jpg"
                 path.parent.mkdir(parents=True, exist_ok=True)
                 canvas.save(path, format="JPEG", quality=95)
                 charts = [path]
+        chart_rect = (SIZE_CHART_RECT[0], SIZE_CHART_RECT[1],
+                      SIZE_CHART_WIDTH, chart_height)
+        extend_delta = chart_height - SIZE_CHART_MIN_HEIGHT
         texts = []
         if info.copy_text:
             texts.append({"name": "文案", "group": "文案", "text": info.copy_text, "font": font})
@@ -830,6 +864,8 @@ def detail(source: Path, skus, dry_run: bool, force: bool,
         if dry_run:
             print(f"[dry] {sku_dir.name}: 首屏={images[0].name} 模特={len(images[1:7])} "
                   f"白底={len(whites)} 细节={len(details)} 尺码图={len(charts)} "
+                  f"尺码高={chart_height}"
+                  f"{f'(+{extend_delta})' if extend_delta else ''} "
                   f"文案={'有' if info.copy_text else '无'} 信息行={len(texts) - (1 if info.copy_text else 0)}")
             continue
         models = images[1:7]
@@ -837,13 +873,14 @@ def detail(source: Path, skus, dry_run: bool, force: bool,
         used_details = details[:4]
         cuts = detail_cuts(len(used_whites), len(used_details), len(models))
         bg = remove_vertical_ranges(Image.open(bg_path).convert("RGB"), cuts)
+        bg = _insert_white_rows(bg, SIZE_CHART_BOTTOM, extend_delta)
         layer_dir = work_root / sku_dir.name / "detail_layers"
         layer_dir.mkdir(parents=True, exist_ok=True)
         items = []
 
         def add_layer(name: str, src: Path, rect, mode: str):
             x, y, w, h = rect
-            new_rect = (x, shift_y(y, cuts), w, h)
+            new_rect = (x, shift_y(y, cuts, SIZE_CHART_BOTTOM, extend_delta), w, h)
             canvas = _cover_canvas(src, new_rect, trim=True) if mode == "cover" \
                 else _contain_canvas(src, new_rect)
             path = layer_dir / f"{name}.jpg"
@@ -871,7 +908,7 @@ def detail(source: Path, skus, dry_run: bool, force: bool,
                 rect = (99 + (1241 - 477) // 2, DETAIL_TOPS[2], 477, 478)
             add_layer(f"细节{i}", src, rect, "contain")
         if charts:
-            add_layer("尺码图", charts[0], SIZE_CHART_RECT, "contain")
+            add_layer("尺码图", charts[0], chart_rect, "contain")
 
         moves = []
         for name, y in (("退货流程", 22628), ("洗护指南", 20476),
@@ -880,13 +917,16 @@ def detail(source: Path, skus, dry_run: bool, force: bool,
             dy = y - shift_y(y, cuts)
             if dy:
                 moves.append({"name": name, "dy": dy})
-        crop_height = 23832 - sum(b - a for a, b in cuts)
+        crop_height = 23832 + extend_delta - sum(b - a for a, b in cuts)
         out.parent.mkdir(parents=True, exist_ok=True)
         tmp = out.with_suffix(".jpg.part")
         bg.save(tmp, format="JPEG", quality=92)
         os.replace(tmp, out)
-        run_detail_layers(work_root / sku_dir.name, out_psd, items, moves, crop_height,
-                          texts=texts)
+        run_detail_layers(
+            work_root / sku_dir.name, out_psd, items, moves, crop_height,
+            texts=texts,
+            extend={"y": SIZE_CHART_BOTTOM, "dy": extend_delta} if extend_delta else None,
+        )
         print(f"{sku_dir.name}: detail -> {out} + {out_psd.name}")
 
 

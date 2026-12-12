@@ -34,6 +34,46 @@ function findArtLayer(layers, name) {
     return null;
 }
 
+function shiftLayers(layers, limit, dy) {
+    for (var i = 0; i < layers.length; i++) {
+        var l = layers[i];
+        if (l.typename == "LayerSet") {
+            // Group bounds are often 0; recurse to the real layers.
+            shiftLayers(l.layers, limit, dy);
+        } else {
+            try {
+                var b = l.bounds;
+                if (b && b[1].as("px") >= limit) l.translate(0, dy);
+            } catch (e) {}
+        }
+    }
+}
+
+function extendCanvas(doc, extend) {
+    if (!extend || !extend.dy || extend.dy <= 0) return;
+    var oldH = doc.height.as("px");
+    var w = doc.width.as("px");
+    doc.resizeCanvas(w, oldH + extend.dy, AnchorPosition.TOPCENTER);
+    shiftLayers(doc.layers, extend.y, extend.dy);
+
+    var color = new SolidColor();
+    color.rgb.hexValue = "FFFFFF";
+    doc.selection.select([[0, oldH], [w, oldH], [w, oldH + extend.dy], [0, oldH + extend.dy]]);
+    if (doc.backgroundLayer) {
+        doc.activeLayer = doc.backgroundLayer;
+        doc.selection.fill(color);
+    } else {
+        var fill = doc.artLayers.add();
+        fill.name = "__extend_bg";
+        doc.selection.fill(color);
+        var layers = doc.layers;
+        if (layers.length > 1) {
+            fill.move(layers[layers.length - 1], ElementPlacement.PLACEBEFORE);
+        }
+    }
+    doc.selection.deselect();
+}
+
 function findTextLayerByPrefix(layers, prefix) {
     for (var i = 0; i < layers.length; i++) {
         var l = layers[i];
@@ -71,6 +111,7 @@ function findLongestTextInGroup(layers, name) {
 
 var params = readJson($.getenv("PSD_PARAMS"));
 var doc = app.open(new File(params.template));
+extendCanvas(doc, params.extend);
 
 for (var i = 0; i < params.hide.length; i++) {
     var ph = findLayer(doc.layers, params.hide[i]);

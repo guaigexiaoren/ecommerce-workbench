@@ -6,7 +6,17 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from scripts.confirm_workflow import _psd_job, confirmed_images, parse_second
+from PIL import Image
+
+from scripts.confirm_workflow import (
+    _insert_white_rows,
+    _psd_job,
+    _size_chart_height,
+    _stack_size_images,
+    confirmed_images,
+    parse_second,
+    shift_y,
+)
 
 
 class ConfirmWorkflowTest(unittest.TestCase):
@@ -58,6 +68,36 @@ class ConfirmWorkflowTest(unittest.TestCase):
         parsed = parse_second("1_AI_去水印_换人脸.jpg")
         self.assertIsNotNone(parsed)
         self.assertEqual(parsed[1], ["去水印", "换人脸"])
+
+    def test_stack_size_images(self):
+        top = Image.new("RGB", (100, 60), (255, 0, 0))
+        bottom = Image.new("RGB", (80, 60), (0, 0, 255))
+        out = _stack_size_images([top, bottom], gap=12)
+        self.assertEqual(out.size, (100, 132))
+        self.assertEqual(out.getpixel((10, 10)), (255, 0, 0))
+        self.assertEqual(out.getpixel((10, 80)), (0, 0, 255))
+
+    def test_size_chart_height_fits_width_and_caps(self):
+        self.assertEqual(_size_chart_height((1125, 1416)), 1668)
+        self.assertEqual(_size_chart_height((2000, 600)), 483)
+        self.assertEqual(_size_chart_height((300, 3000)), 1800)
+
+    def test_insert_white_rows(self):
+        im = Image.new("RGB", (2, 4), (0, 0, 0))
+        im.paste((255, 0, 0), (0, 0, 2, 2))
+        im.paste((0, 255, 0), (0, 2, 2, 4))
+        out = _insert_white_rows(im, 2, 3)
+        self.assertEqual(out.size, (2, 7))
+        self.assertEqual(out.getpixel((0, 1)), (255, 0, 0))
+        self.assertEqual(out.getpixel((0, 2)), (255, 255, 255))
+        self.assertEqual(out.getpixel((0, 4)), (255, 255, 255))
+        self.assertEqual(out.getpixel((0, 5)), (0, 255, 0))
+
+    def test_shift_y_applies_extension_once(self):
+        cuts = [(4000, 4500)]
+        self.assertEqual(shift_y(5000, cuts, 3568, 100), 4600)
+        self.assertEqual(shift_y(3000, cuts, 3568, 100), 3000)
+        self.assertEqual(shift_y(5000, cuts), 4500)
 
 
 if __name__ == "__main__":
