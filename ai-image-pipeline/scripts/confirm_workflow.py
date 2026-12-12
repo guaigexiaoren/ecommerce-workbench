@@ -88,6 +88,7 @@ JUNJUN_DETAIL_SLOTS = (
     (766, 35637, 704, 607),
 )
 JUNJUN_DETAIL_GROUP_TOP = 34843
+JUNJUN_COPY_TOP = 2256
 JUNJUN_INFO_RECT = (20, 3717, 1460, 853)
 JUNJUN_SIZE_RECT = (20, 4624, 1460, 853)
 JUNJUN_SIZE_BOTTOM = JUNJUN_SIZE_RECT[1] + JUNJUN_SIZE_RECT[3]
@@ -1077,12 +1078,24 @@ def detail_junjun(source: Path, skus, dry_run: bool, force: bool,
         model_used = len(model_imgs)
         has_info = bool(info.info_text.strip())
         has_size = bool(charts)
+        copy_size = 0
+        copy_lines = 0
+        if info.copy_text.strip():
+            wrapped, copy_size = _fit_junjun_copy(info.copy_text, start_size=44)
+            copy_lines = max(1, wrapped.count("\n") + 1)
 
         cuts = []
         if model_used < 14:
             cuts.append((JUNJUN_MODEL_TOPS[model_used], JUNJUN_DETAIL_GROUP_TOP))
         info_top = JUNJUN_INFO_RECT[1]
         info_bottom = info_top + JUNJUN_INFO_RECT[3]
+        if copy_size:
+            # 产品文案实际只占文字框上半部分；把文案后的空白收到 300px 左右。
+            gap = 40 if (not has_info and not has_size) else 300
+            text_bottom = JUNJUN_COPY_TOP + copy_lines * copy_size * 1.8
+            brand_cut_start = round(text_bottom + gap)
+            if brand_cut_start < info_top:
+                cuts.append((brand_cut_start, info_top))
         if not has_info and not has_size:
             cuts.append((info_top, JUNJUN_SIZE_BOTTOM))
         elif not has_info:
@@ -1145,11 +1158,10 @@ def detail_junjun(source: Path, skus, dry_run: bool, force: bool,
                 (JUNJUN_SIZE_RECT[0], JUNJUN_SIZE_RECT[1], JUNJUN_SIZE_RECT[2], chart_height))
 
         texts = []
-        if info.copy_text.strip():
-            _, size = _fit_junjun_copy(info.copy_text, start_size=44)
+        if copy_size:
             texts.append({
-                "group": "品牌理念", "text": info.copy_text, "font": font, "size": size,
-                "box": [254, 2256, 940, 1217], "justify": "center",
+                "group": "品牌理念", "text": info.copy_text, "font": font, "size": copy_size,
+                "box": [254, JUNJUN_COPY_TOP, 940, 1217], "justify": "center",
             })
 
         moves = []
