@@ -470,7 +470,7 @@ def confirmed_images(sku_dir: Path):
         candidate = (score, path.stat().st_mtime, path)
         if stem not in chosen or candidate[:2] > chosen[stem][:2]:
             chosen[stem] = candidate
-    return [p for *_, p in sorted(chosen.values(), key=lambda x: _natural(x[3].name))]
+    return [p for *_, p in sorted(chosen.values(), key=lambda x: _natural(x[2].name))]
 
 
 def _ink_mask(im: Image.Image, white: int = 245):
