@@ -1088,7 +1088,8 @@ def detail_junjun(source: Path, skus, dry_run: bool, force: bool,
         copy_size = 0
         copy_lines = 0
         if info.copy_text.strip():
-            wrapped, copy_size = _fit_junjun_copy(info.copy_text, start_size=44)
+            wrapped, copy_size = _fit_junjun_copy(
+                info.copy_text, max_width=1040, start_size=44)
             copy_lines = max(1, wrapped.count("\n") + 1)
 
         cuts = []
@@ -1168,7 +1169,7 @@ def detail_junjun(source: Path, skus, dry_run: bool, force: bool,
         if copy_size:
             texts.append({
                 "group": "品牌理念", "text": info.copy_text, "font": font, "size": copy_size,
-                "box": [254, JUNJUN_COPY_TOP, 940, 1217], "justify": "center",
+                "box": [230, JUNJUN_COPY_TOP, 1040, 1217], "justify": "center",
             })
 
         moves = []
