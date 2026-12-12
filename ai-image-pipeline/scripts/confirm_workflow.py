@@ -927,6 +927,8 @@ def detail(source: Path, skus, dry_run: bool, force: bool,
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(data)
                 charts = [path]
+                with Image.open(io.BytesIO(data)) as im:
+                    chart_height = _size_chart_height(im.size)
             else:
                 # 多张尺寸图上下拼成一张；槽位按内容加高，避免文字被压小
                 size_parts = []
@@ -1058,6 +1060,11 @@ def detail_junjun(source: Path, skus, dry_run: bool, force: bool,
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(data)
                 charts = [path]
+                with Image.open(io.BytesIO(data)) as im:
+                    chart_height = _size_chart_height(
+                        im.size, slot_width=JUNJUN_SIZE_RECT[2],
+                        min_height=JUNJUN_SIZE_RECT[3],
+                    )
             else:
                 parts = []
                 for data, _ in info.size_images:

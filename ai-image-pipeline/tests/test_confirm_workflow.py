@@ -81,6 +81,8 @@ class ConfirmWorkflowTest(unittest.TestCase):
 
     def test_size_chart_height_fits_width_and_caps(self):
         self.assertEqual(_size_chart_height((1125, 1416)), 1668)
+        self.assertEqual(_size_chart_height((1125, 612)), 721)
+        self.assertEqual(_size_chart_height((1125, 702), slot_width=1460, min_height=853), 911)
         self.assertEqual(_size_chart_height((2000, 600)), 483)
         self.assertEqual(_size_chart_height((300, 3000)), 1800)
 
