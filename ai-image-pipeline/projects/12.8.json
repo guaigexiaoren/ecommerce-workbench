@@ -28,7 +28,7 @@
     },
     "finalize": {
       "face_mode": "front",
-      "sharpen": "off"
+      "sharpen": "light"
     },
     "publish": {
       "apply_project": "12.8"

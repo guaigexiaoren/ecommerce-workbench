@@ -3,12 +3,15 @@ import shutil
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from helpers import build_role_tree, make_cfg
 
 from app import db
+from app import project as project_module
 from app.pipeline import Pipeline
-from app.project import load_project
+from app.project import Project, load_project
 from app.scanner import scan_once
 
 
@@ -44,6 +47,37 @@ class ProjectConfigTest(unittest.TestCase):
             self.assertEqual(cfg.run_dir, base / "run" / "proj")
             self.assertEqual(cfg.db_path, base / "run" / "proj" / "state.db")
             self.assertEqual(cfg.review_port, 8799)
+
+
+class FinalizeCommandTest(unittest.TestCase):
+    def test_finalize_passes_gpen_options(self):
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            project = Project(
+                name="proj",
+                mode="generate",
+                config_path=base / "config.json",
+                run_dir=base / "run",
+                options={"finalize": {
+                    "face_mode": "front",
+                    "sharpen": "off",
+                    "gpen": True,
+                    "gpen_model": "/models/gpen.onnx",
+                }},
+            )
+            args = SimpleNamespace(
+                out_dir=None, ids="7", force=True, dry_run=False,
+            )
+            with patch.object(project_module, "_run", return_value=0) as run:
+                code = project_module.finalize(project, args)
+            self.assertEqual(code, 0)
+            cmd = run.call_args.args[0]
+            self.assertIn("--sharpen", cmd)
+            self.assertIn("off", cmd)
+            self.assertIn("--gpen", cmd)
+            self.assertIn("--gpen-model", cmd)
+            self.assertIn("/models/gpen.onnx", cmd)
+            self.assertIn("--force", cmd)
 
 
 class ScanScopeTest(unittest.TestCase):

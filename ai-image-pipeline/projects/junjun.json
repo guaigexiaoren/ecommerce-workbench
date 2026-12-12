@@ -23,7 +23,7 @@
     },
     "finalize": {
       "face_mode": "front",
-      "sharpen": "off"
+      "sharpen": "light"
     }
   }
 }

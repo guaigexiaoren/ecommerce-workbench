@@ -53,6 +53,25 @@ cd ai-image-pipeline
 | `options.finalize` | 传给 `finalize_with_inswapper.py` 的参数 |
 | `options.publish` | `apply_project` 可指定写回时用的项目名 |
 
+### finalize 增强
+
+`options.finalize` 支持：
+
+```json
+"finalize": {
+  "face_mode": "front",
+  "sharpen": "light",
+  "gpen": false
+}
+```
+
+- `sharpen`：`off` / `light` / `strong`，默认 `light`；`light` 是轻量脸部锐化，`off` 可显式关闭。
+- `gpen`：默认 `false`；设为 `true` 时在换脸后做 GPEN 增强，固定 50% 原图 + 50% 增强。
+- GPEN 模型默认路径：`~/.insightface/models/gpen_bfr_256.onnx`；可用 `gpen_model` 覆盖，模型文件不入库。
+- GPEN 只处理正常换脸任务；`skip_face` 仍然直接复制原图。
+- GPEN 权重是非商用授权，只用于内部验证；商用发布前需确认授权，或换用商用友好的 GFPGAN 1.4。
+- 修改 `sharpen` / `gpen` 默认值后，已有 `final.jpg` 不会自动重跑；旧批次需要 `--force` 或新的 `--out-dir`。
+
 `stage` 会把源目录规范化到 `<run_dir>/staging/<project_name>/`；引擎配置里的 `root` 要指向这个 staging 目录。旧项目（12.8/12.9）继续用 `layout: "legacy"`，没有迁移。
 
 ## 新目录布局（layout: project_date）

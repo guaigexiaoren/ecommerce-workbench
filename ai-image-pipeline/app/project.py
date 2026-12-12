@@ -283,6 +283,10 @@ def finalize(project: Project, args) -> int:
         cmd += ["--ids", str(args.ids)]
     if opts.get("sharpen"):
         cmd += ["--sharpen", str(opts["sharpen"])]
+    if opts.get("gpen"):
+        cmd.append("--gpen")
+    if opts.get("gpen_model"):
+        cmd += ["--gpen-model", str(opts["gpen_model"])]
     if opts.get("no_qc"):
         cmd.append("--no-qc")
     if args.force:

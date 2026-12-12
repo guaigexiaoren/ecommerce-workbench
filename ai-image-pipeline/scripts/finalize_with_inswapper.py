@@ -20,6 +20,7 @@ import cv2
 import numpy as np
 from insightface.app import FaceAnalysis
 from insightface.model_zoo import get_model
+from insightface.utils.face_align import estimate_norm
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -38,12 +39,14 @@ from probe_mask_swap import _metrics  # noqa: E402
 SOURCE_NAMES = ("variantB.png", "post_swap.png", "variantA.png", "variantC.png")
 DEFAULT_MODEL = Path.home() / ".insightface" / "models" / "inswapper_128.onnx"
 MIN_MODEL_BYTES = 100_000_000
-
-
+DEFAULT_GPEN_MODEL = Path.home() / ".insightface" / "models" / "gpen_bfr_256.onnx"
+MIN_GPEN_BYTES = 50_000_000
+GPEN_SIZE = 256
+GPEN_BLEND = 0.5
 
 
 def sharpen_face(img, face, strength: str):
-    """可选的轻量脸部锐化；默认关闭。"""
+    """可选的轻量脸部锐化；finalize 默认 light。"""
     if strength == "off" or face is None:
         return img
     amount, radius = (0.6, 1.2) if strength == "light" else (1.2, 1.8)
@@ -65,6 +68,92 @@ def sharpen_face(img, face, strength: str):
     out[y1:y2, x1:x2] = (crop.astype(np.float32) * (1 - alpha)
                          + sharp.astype(np.float32) * alpha).astype(np.uint8)
     return out
+
+
+def _gpen_prepare(crop_bgr: np.ndarray) -> np.ndarray:
+    """BGR uint8 -> RGB [-1,1] -> CHW [1,3,256,256]。"""
+    rgb = crop_bgr[:, :, ::-1].astype(np.float32) / 255.0
+    chw = rgb.transpose(2, 0, 1)
+    return np.ascontiguousarray((chw - 0.5) / 0.5)[None]
+
+
+def _gpen_normalize(output: np.ndarray) -> np.ndarray:
+    """ONNX [1,3,256,256] -> BGR uint8。"""
+    chw = np.asarray(output, dtype=np.float32)
+    if chw.ndim == 4:
+        chw = chw[0]
+    chw = np.clip(chw, -1.0, 1.0)
+    hwc = ((chw + 1.0) / 2.0).transpose(1, 2, 0)
+    return np.rint(hwc * 255.0).astype(np.uint8)[:, :, ::-1]
+
+
+def _gpen_mask(size: int = GPEN_SIZE) -> np.ndarray:
+    """GPEN 贴回用的软边方形 mask（对齐 FaceFusion blur=0.3）。"""
+    blur_amount = int(size * 0.5 * 0.3)
+    edge = max(blur_amount // 2, 1)
+    mask = np.ones((size, size), dtype=np.float32)
+    mask[:edge, :] = 0
+    mask[-edge:, :] = 0
+    mask[:, :edge] = 0
+    mask[:, -edge:] = 0
+    return cv2.GaussianBlur(mask, (0, 0), blur_amount * 0.25)
+
+
+def _check_gpen_session(session) -> None:
+    expected = (1, 3, GPEN_SIZE, GPEN_SIZE)
+    inputs = session.get_inputs()
+    outputs = session.get_outputs()
+    if len(inputs) != 1 or tuple(inputs[0].shape) != expected:
+        actual = inputs[0].shape if inputs else None
+        raise ValueError(f"GPEN 输入维度应为 {expected}，实际 {actual}")
+    if len(outputs) != 1 or tuple(outputs[0].shape) != expected:
+        actual = outputs[0].shape if outputs else None
+        raise ValueError(f"GPEN 输出维度应为 {expected}，实际 {actual}")
+
+
+def load_gpen_session(model_path: Path):
+    import onnxruntime as ort
+
+    session = ort.InferenceSession(
+        str(model_path), providers=["CPUExecutionProvider"],
+    )
+    _check_gpen_session(session)
+    return session
+
+
+def gpen_face(img, face, session, blend: float = GPEN_BLEND):
+    """换脸后 GPEN 增强；blend=0.5 即 50% 原图 + 50% 增强。"""
+    if face is None or session is None or blend <= 0:
+        return img
+    kps = getattr(face, "kps", None)
+    if kps is None:
+        return img
+    kps = np.asarray(kps, dtype=np.float32)
+    if kps.shape != (5, 2):
+        return img
+
+    matrix = estimate_norm(kps, GPEN_SIZE, mode="arcface")
+    crop = cv2.warpAffine(
+        img, matrix, (GPEN_SIZE, GPEN_SIZE),
+        flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE,
+    )
+    feed = {session.get_inputs()[0].name: _gpen_prepare(crop)}
+    enhanced = _gpen_normalize(session.run(None, feed)[0])
+
+    inverse = cv2.invertAffineTransform(matrix)
+    h, w = img.shape[:2]
+    paste = cv2.warpAffine(
+        enhanced, inverse, (w, h),
+        flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE,
+    )
+    mask = cv2.warpAffine(
+        _gpen_mask(), inverse, (w, h),
+        flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0,
+    )[:, :, None]
+    pasted = (img.astype(np.float32) * (1.0 - mask)
+              + paste.astype(np.float32) * mask)
+    pasted = np.clip(pasted, 0, 255).astype(np.uint8)
+    return cv2.addWeighted(img, 1.0 - blend, pasted, blend, 0)
 
 
 def _find_source(task_dir: Path) -> Path | None:
@@ -115,7 +204,9 @@ def main() -> int:
         help="auto 模式下用模特图 yaw（默认）还是实际待换脸图 yaw",
     )
     parser.add_argument("--no-qc", action="store_true")
-    parser.add_argument("--sharpen", choices=("off", "light", "strong"), default="off")
+    parser.add_argument("--sharpen", choices=("off", "light", "strong"), default="light")
+    parser.add_argument("--gpen", action="store_true", help="换脸后做 GPEN 50%% 增强")
+    parser.add_argument("--gpen-model", default=str(DEFAULT_GPEN_MODEL))
     parser.add_argument(
         "--qc-models", default="",
         help="逗号分隔 QC 备用模型；留空用项目配置的 llm_fallback_models",
@@ -133,6 +224,25 @@ def main() -> int:
             file=sys.stderr,
         )
         return 2
+
+    gpen_session = None
+    gpen_model = Path(args.gpen_model).expanduser()
+    if args.gpen:
+        size = gpen_model.stat().st_size if gpen_model.is_file() else 0
+        if not gpen_model.is_file() or size < MIN_GPEN_BYTES:
+            print(
+                f"GPEN 模型不可用：{gpen_model}（{size} bytes）；"
+                "请放到 ~/.insightface/models/gpen_bfr_256.onnx，"
+                "或用 --gpen-model 指定",
+                file=sys.stderr,
+            )
+            return 2
+        try:
+            gpen_session = load_gpen_session(gpen_model)
+        except Exception as exc:  # noqa: BLE001
+            print(f"GPEN 模型加载失败：{gpen_model}（{exc}）", file=sys.stderr)
+            return 2
+
     run_dir = Path(args.run_dir)
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -257,6 +367,8 @@ def main() -> int:
             continue
 
         out_img = swapper.get(src_img, src_face, ref_face, paste_back=True)
+        if gpen_session is not None:
+            out_img = gpen_face(out_img, src_face, gpen_session)
         out_img = sharpen_face(out_img, src_face, args.sharpen)
         cv2.imwrite(str(dst), out_img, [int(cv2.IMWRITE_JPEG_QUALITY), 95])
 
@@ -265,6 +377,8 @@ def main() -> int:
         item = {
             "id": tid, "status": "done", "source": str(src), "final": str(dst),
             "reference": str(ref), "yaw": round(yaw, 1), "metrics": metrics,
+            "sharpen": args.sharpen,
+            "gpen": 50 if gpen_session is not None else "off",
         }
 
         if not args.no_qc:
@@ -300,7 +414,11 @@ def main() -> int:
         results.append(item)
 
     atomic_write(out_dir / "summary.json", json.dumps({
-        "generated_at": now_iso(), "run_dir": str(run_dir), "results": results,
+        "generated_at": now_iso(), "run_dir": str(run_dir),
+        "sharpen": args.sharpen,
+        "gpen": 50 if gpen_session is not None else "off",
+        "gpen_model": str(gpen_model) if gpen_session is not None else "",
+        "results": results,
     }, ensure_ascii=False, indent=2).encode())
     passed = sum(1 for x in results if x.get("status") in ("pass", "skip_face"))
     print(f"done {len(results)} pass={passed} -> {out_dir}")
