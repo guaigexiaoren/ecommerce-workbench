@@ -132,6 +132,10 @@ py -3.11 -m pip install Pillow
   "retry_failed_known": 1,
   "retry_unknown": true,
   "retry_timeout": false,
+  "text_timeout_seconds": 180,
+  "image_timeout_seconds": 600,
+  "model_timeout_threshold": 3,
+  "model_cooldown_seconds": 1800,
   "generation_mode": "one_shot",
   "auto_publish": false,
   "nas_dir": "",
@@ -227,7 +231,7 @@ python -m app project review --project 12.8
 5. **质检**：8 项（含 `face_identity`），并做比例硬校验（成品 vs 模特图标准画幅）。
 6. **通过**：`auto_publish=true` 直接写 `货号/AI成品/成功对比图/`；默认 `false` 先进待复核，人工通过后发布。
 7. **不合格**：失败原因写回一次生成提示词，最多重跑 1 次（`max_rounds=2`）；仍不合格进待复核。
-8. **付费安全**：每次付费请求先写 `api_calls(prepared→sent)`；超时/断连/5xx/解析失败记为 `unknown`。`failed_known` 和快速 `unknown`（5xx/200 无图）按 `retry_failed_known` 重试并切模型；**超时默认不重试**，避免同一个任务反复等 600 秒。只有项目显式设置 `retry_timeout=true` 才重试超时。所有重试都可能重复计费，需定期核对 88API 账单。
+8. **付费安全**：每次付费请求先写 `api_calls(prepared→sent)`；超时/断连/5xx/解析失败记为 `unknown`。文本调用默认 180 秒、图片调用 600 秒；`failed_known` 和快速 `unknown`（5xx/200 无图）按 `retry_failed_known` 重试并切模型；**超时默认不重试**，同一模型累计 3 次超时后熔断 30 分钟并切 fallback。只有项目显式设置 `retry_timeout=true` 才在熔断前重试超时。所有重试都可能重复计费，需定期核对 88API 账单。
 9. **对比产物**：生成成功就立即保存 `<模特名>_AI.jpg`（先放 `AI成品/人工审核/`），QC 后补四格 `<模特名>_对比.jpg`（本次人脸 / 衣服正面 / 模特原图 / AI 成品）。pass/manual_pass 两张图进 `AI成品/成功对比图/`；fail/uncertain 两张图进 `AI成品/人工审核/`。失败红框+问题说明，通过绿色，待定黄色。人工通过后两张图会自动移到成功对比图并刷新为绿色。
 
 ### 5.1 人脸失败修复流程（A/B/C）

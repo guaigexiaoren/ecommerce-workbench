@@ -13,6 +13,8 @@ import json
 import logging
 import re
 import socket
+import threading
+import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -78,6 +80,99 @@ def _timed_out(exc: Exception) -> bool:
     if isinstance(reason, (socket.timeout, TimeoutError)):
         return True
     return "timed out" in str(reason).lower() or "timeout" in str(reason).lower()
+
+
+_HEALTH_LOCK = threading.Lock()
+
+
+def _health_kind(expect: str) -> str:
+    return "image" if expect == "image" else "text"
+
+
+def _health_path(cfg: Config) -> Path:
+    return Path(cfg.run_dir) / "model_health.json"
+
+
+def _health_load(cfg: Config) -> dict:
+    try:
+        data = json.loads(_health_path(cfg).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        data = {}
+    return data if isinstance(data, dict) else {}
+
+
+def _health_save(cfg: Config, data: dict) -> None:
+    try:
+        atomic_write(
+            _health_path(cfg),
+            json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8"),
+        )
+    except Exception as exc:  # noqa: BLE001
+        log.warning("保存模型健康状态失败: %s", exc)
+
+
+def _health_entry(data: dict, kind: str, model: str) -> dict:
+    bucket = data.get(kind)
+    if not isinstance(bucket, dict):
+        bucket = {}
+        data[kind] = bucket
+    entry = bucket.get(model)
+    if not isinstance(entry, dict):
+        entry = {}
+    try:
+        strikes = max(0, int(entry.get("strikes") or 0))
+    except (TypeError, ValueError):
+        strikes = 0
+    try:
+        disabled_until = float(entry.get("disabled_until") or 0)
+    except (TypeError, ValueError):
+        disabled_until = 0.0
+    entry = {"strikes": strikes, "disabled_until": disabled_until}
+    bucket[model] = entry
+    return entry
+
+
+def _available_models(cfg: Config, primary: str, expect: str) -> tuple[list[str], list[str]]:
+    """返回 (可用模型, 冷却中的模型)。"""
+    now = time.time()
+    kind = _health_kind(expect)
+    data = _health_load(cfg)
+    available: list[str] = []
+    disabled: list[str] = []
+    for name in _fallback_models(cfg, primary, expect):
+        entry = _health_entry(data, kind, name)
+        if entry["disabled_until"] > now:
+            disabled.append(name)
+        else:
+            available.append(name)
+    return available, disabled
+
+
+def _record_timeout(cfg: Config, model: str, expect: str) -> tuple[bool, int]:
+    """记录一次超时；返回 (是否熔断, 累计次数)。"""
+    kind = _health_kind(expect)
+    threshold = max(1, int(getattr(cfg, "model_timeout_threshold", 3)))
+    cooldown = max(0, int(getattr(cfg, "model_cooldown_seconds", 1800)))
+    with _HEALTH_LOCK:
+        data = _health_load(cfg)
+        entry = _health_entry(data, kind, model)
+        entry["strikes"] += 1
+        disabled = entry["strikes"] >= threshold
+        if disabled:
+            entry["disabled_until"] = time.time() + cooldown
+        _health_save(cfg, data)
+        return disabled, entry["strikes"]
+
+
+def _record_success(cfg: Config, model: str, expect: str) -> None:
+    kind = _health_kind(expect)
+    with _HEALTH_LOCK:
+        data = _health_load(cfg)
+        entry = _health_entry(data, kind, model)
+        if entry["strikes"] or entry["disabled_until"]:
+            entry["strikes"] = 0
+            entry["disabled_until"] = 0
+            _health_save(cfg, data)
 
 
 def _post_json(url: str, api_key: str, body: dict, timeout: int) -> tuple[int, bytes]:
@@ -169,7 +264,12 @@ def _paid_once(
 
     body["model"] = model
     try:
-        status, raw = _post_json(endpoint, cfg.api_key, body, cfg.request_timeout_seconds)
+        timeout = int(getattr(
+            cfg,
+            "image_timeout_seconds" if expect == "image" else "text_timeout_seconds",
+            cfg.request_timeout_seconds,
+        ))
+        status, raw = _post_json(endpoint, cfg.api_key, body, timeout)
     except Exception as exc:  # noqa: BLE001
         if _not_sent(exc):
             state, error = "failed_known", f"request not sent: {exc}"
@@ -249,8 +349,8 @@ def paid_chat(
 
     - failed_known：重试 retry_failed_known 次，再换下一个模型；
     - 快速 unknown（5xx/200 无图）：retry_unknown=true（默认）时重试并切模型；
-    - 超时 unknown：默认不重试；只有 retry_timeout=true 才重试；
-      避免一个任务在 600 秒超时上重复等几十分钟；
+    - 超时 unknown：默认不重试；同一模型累计 3 次超时后熔断并切 fallback；
+      只有 retry_timeout=true 才在熔断前继续重试同模型；
     - 模型顺序：主模型 + image_fallback_models / llm_fallback_models。
     """
     if not cfg.api_key:
@@ -258,8 +358,17 @@ def paid_chat(
     retry_failed = max(0, int(getattr(cfg, "retry_failed_known", 1)))
     retry_unknown = bool(getattr(cfg, "retry_unknown", True))
     retry_timeout = bool(getattr(cfg, "retry_timeout", False))
+    candidates, disabled = _available_models(cfg, model, expect)
+    if disabled:
+        log.warning("88API %s 跳过冷却中的模型: %s", stage, "、".join(disabled))
+    if not candidates:
+        return ApiResult(
+            state="failed_known",
+            error=f"所有模型处于超时冷却: {'、'.join(disabled)}",
+            model=model,
+        )
     last: ApiResult | None = None
-    for candidate in _fallback_models(cfg, model, expect):
+    for candidate in candidates:
         if candidate != model:
             log.info("88API %s 切换模型 %s -> %s", stage, model, candidate)
         for _ in range(retry_failed + 1):
@@ -269,9 +378,17 @@ def paid_chat(
                 model=candidate, body=body, expect=expect,
             )
             if last.state == "succeeded":
+                _record_success(cfg, candidate, expect)
                 return last
             if last.state == "unknown":
                 if last.timed_out:
+                    tripped, strikes = _record_timeout(cfg, candidate, expect)
+                    if tripped:
+                        log.warning(
+                            "88API %s 模型 %s 超时 %s 次，熔断并切换 fallback",
+                            stage, candidate, strikes,
+                        )
+                        break
                     if not retry_timeout:
                         return last
                 elif not retry_unknown:

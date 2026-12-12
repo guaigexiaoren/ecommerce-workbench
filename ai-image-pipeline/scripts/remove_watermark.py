@@ -44,7 +44,11 @@ def main() -> int:
 
     cfg = load_config(args.config)
     if args.timeout > 0:
-        cfg = replace(cfg, request_timeout_seconds=max(30, args.timeout))
+        cfg = replace(
+            cfg,
+            request_timeout_seconds=max(30, args.timeout),
+            image_timeout_seconds=max(30, args.timeout),
+        )
     db.init_db(cfg)
     conn = db.connect(cfg)
     try:

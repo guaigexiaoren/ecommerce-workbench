@@ -44,6 +44,10 @@ class Config:
     retry_failed_known: int = 1
     retry_unknown: bool = True
     retry_timeout: bool = False
+    text_timeout_seconds: int = 180
+    image_timeout_seconds: int = 600
+    model_timeout_threshold: int = 3
+    model_cooldown_seconds: int = 1800
     auto_publish: bool = False
     prompt_version: str = "one_shot_v1"
     watermark_model: str = "gemini-nano-banana-2.1"
@@ -142,6 +146,12 @@ def load_config(path: str | os.PathLike | None = None) -> Config:
         retry_failed_known=max(0, int(raw.get("retry_failed_known", 1))),
         retry_unknown=bool(raw.get("retry_unknown", True)),
         retry_timeout=bool(raw.get("retry_timeout", False)),
+        text_timeout_seconds=max(30, int(raw.get("text_timeout_seconds", 180))),
+        image_timeout_seconds=max(
+            30, int(raw.get("image_timeout_seconds", raw.get("request_timeout_seconds", 600)))
+        ),
+        model_timeout_threshold=max(1, int(raw.get("model_timeout_threshold", 3))),
+        model_cooldown_seconds=max(0, int(raw.get("model_cooldown_seconds", 1800))),
         auto_publish=bool(raw.get("auto_publish", False)),
         prompt_version=str(raw.get("prompt_version", "one_shot_v1")),
         watermark_model=(
