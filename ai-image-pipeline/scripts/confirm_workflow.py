@@ -422,14 +422,20 @@ def second_adjust(source: Path, config: Path, skus, dry_run: bool,
     print(json.dumps({"second": count}, ensure_ascii=False))
 
 
+def _js_string(value) -> str:
+    """生成纯 ASCII 的 JS 字符串字面量，避免 ExtendScript 按本地编码解析中文路径。"""
+    return json.dumps(str(value), ensure_ascii=True)
+
+
 def _psd_job(jsx_path: Path, params: dict, work: Path) -> Path:
     params_path = (work / "params.json").resolve()
     _write_json(params_path, params)
     jsx = jsx_path.read_text(encoding="utf-8").replace(
-        'readJson($.getenv("PSD_PARAMS"))', f'readJson("{params_path}")'
+        'readJson($.getenv("PSD_PARAMS"))', f"readJson({_js_string(params_path)})"
     )
     job = (work / "job.jsx").resolve()
-    job.write_text(jsx, encoding="utf-8")
+    # JSX 必须保持纯 ASCII；有人往模板里加中文时在这里立即报错，而不是等 Photoshop 8800。
+    job.write_text(jsx, encoding="ascii")
     return job
 
 
