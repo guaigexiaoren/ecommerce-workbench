@@ -903,7 +903,7 @@ def main() -> int:
                         help="详情页文字字体；默认 Alibaba PuHuiTi")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--force", action="store_true")
-    parser.add_argument("--workers", type=int, default=2)
+    parser.add_argument("--workers", type=int, default=4)
     args = parser.parse_args()
     load_env()
     if args.detail_template:

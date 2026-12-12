@@ -178,7 +178,7 @@ def main() -> int:
     parser.add_argument("--all-pending", action="store_true")
     parser.add_argument("--ids", default="")
     parser.add_argument("--limit", type=int, default=0)
-    parser.add_argument("--workers", type=int, default=2)
+    parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--force", action="store_true")
     parser.add_argument(
         "--ignore-swappable", action="store_true",

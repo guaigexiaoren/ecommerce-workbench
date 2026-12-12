@@ -48,7 +48,7 @@ def main() -> int:
     parser.add_argument("--config", required=True)
     parser.add_argument("--source", required=True, help="真实项目根目录")
     parser.add_argument("--ids", default="", help="逗号分隔任务 ID；为空则自动选人脸失败任务")
-    parser.add_argument("--workers", type=int, default=7)
+    parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--limit", type=int, default=0)
     parser.add_argument(
         "--out-dir", default="run/project_12.8/face_flow_repair",

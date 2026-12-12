@@ -223,7 +223,7 @@ def prepare(project: Project, args) -> int:
         print(f"项目 {project.name} 模式是 {project.mode}，不需要 prepare")
         return 2
     opts = project.options.get("prepare") or {}
-    workers = args.workers or int(opts.get("workers") or 2)
+    workers = args.workers or int(opts.get("workers") or 4)
     cmd = [
         sys.executable, _script("prepare_tasks.py"),
         "--config", str(project.config_path),
@@ -249,7 +249,7 @@ def generate(project: Project, args) -> int:
     if not ids:
         print("generate 需要 --ids，例如 --ids 1,2,3（或写在项目配置 options.generate.ids）")
         return 2
-    workers = args.workers or int(opts.get("workers") or 5)
+    workers = args.workers or int(opts.get("workers") or 4)
     out_dir = _resolve(args.out_dir) if args.out_dir else (project.run_dir / "batch")
     cmd = [
         sys.executable, _script("run_front_only_batch.py"),

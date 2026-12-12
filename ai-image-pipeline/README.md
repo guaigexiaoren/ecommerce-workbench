@@ -238,7 +238,7 @@ python -m app project review --project 12.8
 ./scripts/py.sh scripts/face_flow_repair.py \
   --config run/project_12.8/config.json \
   --source "/Volumes/AI作图/内部项目/AI 项目/12.8/浪清待生成款式图" \
-  --workers 7
+  --workers 4
 ```
 
 流程：
@@ -265,11 +265,11 @@ python -m app project review --project 12.8
 
 # 2) 选脸（只判断可见性）+ 服装分析，写 prompt_json
 ./scripts/py.sh scripts/prepare_tasks.py --config run/project_zhouzhou/config.json \
-  --all-pending --workers 2 --ignore-swappable
+  --all-pending --workers 4 --ignore-swappable
 
 # 3) 正面生成脸 A/B/C；失败回退正面真实脸
 ./scripts/py.sh scripts/run_front_only_batch.py --config run/project_zhouzhou/config.json \
-  --ids 1,2,3 --workers 2 --out-dir run/project_zhouzhou/face_flow \
+  --ids 1,2,3 --workers 4 --out-dir run/project_zhouzhou/face_flow \
   --real-face-fallback
 
 # 4) 只写回 clean，并发布到真实项目

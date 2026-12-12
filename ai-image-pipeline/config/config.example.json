@@ -19,7 +19,7 @@
   "auto_publish": false,
   "prompt_version": "one_shot_v1",
   "max_rounds": 2,
-  "concurrency": 2,
+  "concurrency": 4,
   "daily_paid_call_limit": 0,
   "scan_interval_seconds": 60,
   "settle_seconds": 10,

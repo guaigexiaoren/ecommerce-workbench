@@ -19,11 +19,11 @@
       "max_faces": 12
     },
     "prepare": {
-      "workers": 2,
+      "workers": 4,
       "ignore_swappable": true
     },
     "generate": {
-      "workers": 5,
+      "workers": 4,
       "face_defer": true
     },
     "finalize": {

@@ -614,7 +614,7 @@ def main() -> int:
         "--ids",
         default="26,28,39,42,58,61,63,64,69,71,72,76,83,84,85,86,90,102,103,113,117,123,125,127,131,140,144,147,152,156",
     )
-    parser.add_argument("--workers", type=int, default=2)
+    parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--out-dir", default="run/project_12.8/front_only_batch30")
     parser.add_argument("--real-face-fallback", action="store_true")
     parser.add_argument("--daily-limit", type=int, default=None)
