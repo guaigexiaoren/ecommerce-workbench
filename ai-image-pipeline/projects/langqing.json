@@ -3,14 +3,14 @@
   "mode": "generate",
   "layout": "project_date",
   "config": "projects/langqing.config.json",
-  "source": "/Volumes/AI作图/内部项目/AI 项目/浪清",
+  "source": "/Volumes/AI作图/内部项目/AI 项目/浪清项目",
   "run_dir": "run/projects/langqing",
   "review": {
     "port": 8791
   },
   "options": {
     "face_python": "~/.venvs/ai-image-pipeline/bin/python",
-    "scan_projects": ["浪清"],
+    "scan_projects": ["浪清项目"],
     "scan_skus": ["DA244q43205p"],
     "scan_dates": ["12月8日"],
     "prepare": {
