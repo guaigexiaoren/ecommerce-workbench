@@ -9,8 +9,10 @@ from pathlib import Path
 from PIL import Image
 
 from scripts.confirm_workflow import (
+    _fit_junjun_copy,
     _insert_white_rows,
     _psd_job,
+    _render_junjun_info,
     _size_chart_height,
     _stack_size_images,
     confirmed_images,
@@ -98,6 +100,29 @@ class ConfirmWorkflowTest(unittest.TestCase):
         self.assertEqual(shift_y(5000, cuts, 3568, 100), 4600)
         self.assertEqual(shift_y(3000, cuts, 3568, 100), 3000)
         self.assertEqual(shift_y(5000, cuts), 4500)
+
+    @unittest.skipUnless(
+        Path("/Library/Fonts/AlibabaPuHuiTi-3-65-Medium.ttf").is_file(),
+        "Alibaba PuHuiTi font not installed",
+    )
+    def test_junjun_copy_and_info_render(self):
+        copy = "高腰三角标羊毛阔腿裤\n秋冬温柔氛围感白裤！甄选软糯羊毛质感面料"
+        wrapped, size = _fit_junjun_copy(copy, start_size=44)
+        self.assertLessEqual(size, 44)
+        self.assertTrue(wrapped)
+
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "信息图.jpg"
+            _render_junjun_info("【 颜色 】: 黑色\n【 尺码选择 】: S M L", out)
+            with Image.open(out) as im:
+                self.assertEqual(im.size, (1460, 853))
+                self.assertNotEqual(im.convert("L").getextrema()[0], 255)
+
+    def test_junjun_size_chart_width(self):
+        self.assertEqual(
+            _size_chart_height((1125, 1416), slot_width=1460, min_height=853),
+            1800,
+        )
 
 
 if __name__ == "__main__":

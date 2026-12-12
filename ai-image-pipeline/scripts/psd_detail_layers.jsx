@@ -10,6 +10,17 @@ function readJson(path) {
     return eval("(" + text + ")");
 }
 
+function saveAsPSB(file, asCopy, dialog) {
+    var s2t = function (s) { return app.stringIDToTypeID(s); };
+    var d = new ActionDescriptor();
+    var d2 = new ActionDescriptor();
+    d.putObject(s2t("as"), s2t("largeDocumentFormat"), d2);
+    d.putPath(s2t("in"), file);
+    d.putBoolean(s2t("copy"), asCopy);
+    d.putBoolean(s2t("lowerCase"), true);
+    executeAction(s2t("save"), d, dialog);
+}
+
 function findLayer(layers, name) {
     for (var i = 0; i < layers.length; i++) {
         var l = layers[i];
@@ -32,6 +43,17 @@ function findArtLayer(layers, name) {
         }
     }
     return null;
+}
+
+function removeSolidPlaceholders(layers, name) {
+    for (var i = layers.length - 1; i >= 0; i--) {
+        var l = layers[i];
+        if (l.typename == "LayerSet") {
+            removeSolidPlaceholders(l.layers, name);
+        } else if (l.name == name && l.kind == LayerKind.SOLIDFILL) {
+            l.remove();
+        }
+    }
 }
 
 function shiftLayers(layers, limit, dy) {
@@ -121,14 +143,14 @@ for (var i = 0; i < params.hide.length; i++) {
 var errors = [];
 for (var k = 0; k < params.moves.length; k++) {
     var mv = params.moves[k];
-    var ml = findArtLayer(doc.layers, mv.name);
+    var ml = findLayer(doc.layers, mv.name);
     if (ml) ml.translate(0, -mv.dy);
     else errors.push("move missing: " + mv.name);
 }
 for (var j = 0; j < params.items.length; j++) {
     var item = params.items[j];
     var group = findLayer(doc.layers, item.group);
-    var oldPlaceholder = findLayer(doc.layers, item.name);
+    removeSolidPlaceholders(doc.layers, item.name);
     var imgDoc = app.open(new File(item.image));
     var layer = imgDoc.activeLayer.duplicate(doc, ElementPlacement.PLACEATBEGINNING);
     imgDoc.close(SaveOptions.DONOTSAVECHANGES);
@@ -146,9 +168,6 @@ for (var j = 0; j < params.items.length; j++) {
     }
     var nb = layer.bounds;
     layer.translate(item.x - nb[0].as("px"), item.y - nb[1].as("px"));
-    if (oldPlaceholder && oldPlaceholder.kind == LayerKind.SOLIDFILL) {
-        oldPlaceholder.remove();
-    }
 }
 
 if (params.texts) {
@@ -161,11 +180,37 @@ if (params.texts) {
             errors.push("text missing: " + (tx.name || tx.prefix));
             continue;
         }
+        if (tx.box) {
+            // The template text layer may carry a transform; build a fresh paragraph layer.
+            var nl = doc.artLayers.add();
+            nl.kind = LayerKind.TEXT;
+            nl.name = "Product Copy";
+            var nt = nl.textItem;
+            nt.kind = TextType.PARAGRAPHTEXT;
+            nt.position = [UnitValue(tx.box[0], "px"), UnitValue(tx.box[1], "px")];
+            nt.width = UnitValue(tx.box[2], "px");
+            nt.height = UnitValue(tx.box[3], "px");
+            if (tx.justify == "center") nt.justification = Justification.CENTER;
+            nt.contents = String(tx.text).replace(/\n/g, "\r");
+            if (tx.font) {
+                try {
+                    nt.font = tx.font;
+                } catch (e) {
+                    errors.push("font missing: " + tx.font);
+                }
+            }
+            if (tx.size) nt.size = tx.size;
+            var textGroup = tx.group ? findLayer(doc.layers, tx.group) : null;
+            if (textGroup) nl.move(textGroup, ElementPlacement.INSIDE);
+            else errors.push("group missing: " + tx.group);
+            tl.remove();
+            continue;
+        }
         if (tl.kind != LayerKind.TEXT) {
             errors.push("not text: " + (tx.name || tx.prefix));
             continue;
         }
-        tl.textItem.contents = tx.text;
+        tl.textItem.contents = String(tx.text).replace(/\n/g, "\r");
         if (tx.font) {
             try {
                 tl.textItem.font = tx.font;
@@ -173,6 +218,7 @@ if (params.texts) {
                 errors.push("font missing: " + tx.font);
             }
         }
+        if (tx.size) tl.textItem.size = tx.size;
     }
 }
 
@@ -183,7 +229,18 @@ if (params.crop_height && params.crop_height < doc.height.as("px")) {
 var psdOpts = new PhotoshopSaveOptions();
 psdOpts.layers = true;
 psdOpts.embedColorProfile = true;
-doc.saveAs(new File(params.out_psd), psdOpts, true, Extension.LOWERCASE);
+if (/\.psb$/i.test(params.out_psd)) {
+    saveAsPSB(new File(params.out_psd), true, DialogModes.NO);
+} else {
+    doc.saveAs(new File(params.out_psd), psdOpts, true, Extension.LOWERCASE);
+}
+
+if (params.out_jpg) {
+    var jpgOpts = new JPEGSaveOptions();
+    jpgOpts.quality = 12;
+    jpgOpts.embedColorProfile = true;
+    doc.saveAs(new File(params.out_jpg), jpgOpts, true, Extension.LOWERCASE);
+}
 
 doc.close(SaveOptions.DONOTSAVECHANGES);
 errors.length ? ("ERRORS:" + errors.join(";")) : "OK";

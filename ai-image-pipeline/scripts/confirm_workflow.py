@@ -19,7 +19,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from pathlib import Path
 
-from PIL import Image, ImageChops, ImageOps
+from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageOps
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -30,7 +30,7 @@ from app.detail_info import read_detail_info  # noqa: E402
 from app.watermark_audit import audit_project  # noqa: E402
 
 PSD_ROOT = Path("/Volumes/AI作图/内部项目/AI 项目/固定资料库")
-DEFAULT_FONT = "Alibaba PuHuiTi"
+DEFAULT_FONT = "AlibabaPuHuiTi_3_65_Medium"
 RATIO_PSD_ROOT = PSD_ROOT / "主图比例"
 RATIOS = {
     "1比1": ("1比1.psd", (176, -6, 1088, 1452)),
@@ -77,6 +77,25 @@ SIZE_CHART_WIDTH = SIZE_CHART_RECT[2]
 SIZE_CHART_MIN_HEIGHT = SIZE_CHART_RECT[3]
 SIZE_CHART_MAX_HEIGHT = 1800
 SIZE_CHART_BOTTOM = SIZE_CHART_RECT[1] + SIZE_CHART_RECT[3]
+
+# 君君模板（1500x37556 PSB）：15 个模特槽、1 个首屏、4 个平铺细节槽。
+JUNJUN_CANVAS_HEIGHT = 37556
+JUNJUN_MODEL_TOPS = tuple(5873 + i * 2060 for i in range(14))  # 模特展示2..15
+JUNJUN_DETAIL_SLOTS = (
+    (30, 34999, 704, 607),
+    (766, 34999, 704, 607),
+    (30, 35637, 704, 607),
+    (766, 35637, 704, 607),
+)
+JUNJUN_DETAIL_GROUP_TOP = 34843
+JUNJUN_INFO_RECT = (20, 3717, 1460, 853)
+JUNJUN_SIZE_RECT = (20, 4624, 1460, 853)
+JUNJUN_SIZE_BOTTOM = JUNJUN_SIZE_RECT[1] + JUNJUN_SIZE_RECT[3]
+JUNJUN_HIDE_ALL = tuple(
+    [f"模特展示{i}" for i in range(1, 16)]
+    + ["平铺展示1", "平铺展示2", "平铺展示3", "平铺展示4 ",
+       "颜色信息/面料信息", "尺码参考"]
+)
 MANUAL_MARK = "AI处理不了"
 WHITE_ROW_TOPS = (4000, 4626, 5249)
 WHITE_BOTTOM = 5836
@@ -562,6 +581,74 @@ def _size_chart_height(size, slot_width: int = SIZE_CHART_WIDTH,
     return max(min_height, min(max_height, round(size[1] * scale)))
 
 
+def _font_file() -> Path:
+    for path in (
+        Path("/Library/Fonts/AlibabaPuHuiTi-3-65-Medium.ttf"),
+        Path.home() / "Library/Fonts/AlibabaPuHuiTi-3-65-Medium.ttf",
+        Path("/Library/Fonts/AlibabaPuHuiTi-3-65-Medium.otf"),
+    ):
+        if path.is_file():
+            return path
+    raise FileNotFoundError("未找到阿里巴巴普惠体 65 Medium 字体文件")
+
+
+def _wrap_text(text: str, font_path: Path, size: int, max_width: int) -> str:
+    font = ImageFont.truetype(str(font_path), size)
+    lines = []
+    for para in str(text).splitlines():
+        para = para.strip()
+        if not para:
+            continue
+        line = ""
+        for ch in para:
+            trial = line + ch
+            if line and font.getlength(trial) > max_width:
+                lines.append(line)
+                line = ch
+            else:
+                line = trial
+        if line:
+            lines.append(line)
+    return "\n".join(lines)
+
+
+def _fit_junjun_copy(text: str, max_width: int = 880, max_height: int = 1217,
+                     start_size: int = 50, min_size: int = 30):
+    """把 B2 文案排进君君“品牌理念”文字框，返回 (换行文本, 字号)。"""
+    font_path = _font_file()
+    paras = [p.strip() for p in str(text).splitlines() if p.strip()]
+    for size in range(start_size, min_size - 1, -1):
+        font = ImageFont.truetype(str(font_path), size)
+        if paras and all(font.getlength(p) <= max_width for p in paras):
+            if len(paras) * size * 1.45 <= max_height:
+                return "\n".join(paras), size
+    return _wrap_text(text, font_path, min_size, max_width), min_size
+
+
+def _render_junjun_info(text: str, out: Path, width: int = 1460, height: int = 853) -> Path:
+    """把 B3 产品信息文字渲染成图片，贴进“颜色信息/面料信息”。"""
+    font_path = _font_file()
+    size = 46
+    wrapped = _wrap_text(text, font_path, size, width - 140)
+    lines = wrapped.splitlines() or [""]
+    while size > 28 and len(lines) * size * 1.7 > height - 120:
+        size -= 2
+        wrapped = _wrap_text(text, font_path, size, width - 140)
+        lines = wrapped.splitlines() or [""]
+    font = ImageFont.truetype(str(font_path), size)
+    im = Image.new("RGB", (width, height), "white")
+    draw = ImageDraw.Draw(im)
+    line_h = round(size * 1.7)
+    total_h = line_h * len(lines)
+    y = max(60, (height - total_h) // 2)
+    for line in lines:
+        draw.text((70, y), line, font=font, fill=(25, 25, 25))
+        y += line_h
+    out.parent.mkdir(parents=True, exist_ok=True)
+    im.save(out, format="JPEG", quality=95)
+    return out
+
+
 def _prune_ratio_variants(out_dir: Path, chosen: dict, sku: str, ratio: str):
     if not out_dir.is_dir():
         return
@@ -663,7 +750,7 @@ def _contain_paste(bg: Image.Image, src: Path, rect, fill=(255, 255, 255)):
     bg.paste(_contain_canvas(src, rect, fill), (x, y))
 
 
-def ensure_detail_bg(work_root: Path, force: bool = False) -> Path:
+def ensure_detail_bg(work_root: Path, force: bool = False, hide=None) -> Path:
     work = work_root / "detail"
     work.mkdir(parents=True, exist_ok=True)
     out = work / "detail_bg.jpg"
@@ -671,7 +758,7 @@ def ensure_detail_bg(work_root: Path, force: bool = False) -> Path:
         return out
     job = _psd_job(ROOT / "scripts" / "psd_detail_bg.jsx", {
         "template": str(DETAIL_TEMPLATE),
-        "hide": DETAIL_HIDE,
+        "hide": list(hide if hide is not None else DETAIL_HIDE),
         "out": str(out.resolve()),
     }, work)
     proc = _run(["osascript", "-e",
@@ -736,11 +823,12 @@ def remove_vertical_ranges(im: Image.Image, cuts):
 
 
 def run_detail_layers(work: Path, out_psd: Path, items, moves, crop_height: int,
-                      texts=None, extend=None) -> None:
+                      texts=None, extend=None, hide=None, out_jpg: Path | None = None) -> None:
     job = _psd_job(ROOT / "scripts" / "psd_detail_layers.jsx", {
         "template": str(DETAIL_TEMPLATE),
-        "hide": DETAIL_HIDE,
+        "hide": list(hide if hide is not None else DETAIL_HIDE),
         "out_psd": str(out_psd.resolve()),
+        "out_jpg": str(out_jpg.resolve()) if out_jpg else "",
         "items": items,
         "moves": moves,
         "texts": texts or [],
@@ -791,18 +879,29 @@ def _project_name(source: Path) -> str:
     return source.parent.name if re.search(r"\d", source.name) else source.name
 
 
+def _find_detail_template(name: str):
+    for candidate_name in dict.fromkeys((name, name.removesuffix("项目"))):
+        for ext in (".psd", ".psb"):
+            candidate = PSD_ROOT / "详情页" / f"{candidate_name}详情页(模板){ext}"
+            if candidate.is_file():
+                return candidate
+    return None
+
+
 def detail(source: Path, skus, dry_run: bool, force: bool,
            font: str = DEFAULT_FONT, project: str = ""):
     global DETAIL_TEMPLATE
     if DETAIL_TEMPLATE_OVERRIDE is None:
-        name = project or _project_name(source)
-        for candidate_name in dict.fromkeys((name, name.removesuffix("项目"))):
-            candidate = PSD_ROOT / "详情页" / f"{candidate_name}详情页(模板).psd"
-            if candidate.is_file():
-                DETAIL_TEMPLATE = candidate
-                break
+        inferred = _project_name(source)
+        template = _find_detail_template(project) if project else None
+        if template is None:
+            template = _find_detail_template(inferred)
+        if template:
+            DETAIL_TEMPLATE = template
         else:
             print(f"提示: 未找到项目详情页模板，使用 {DETAIL_TEMPLATE}", flush=True)
+    if DETAIL_TEMPLATE.suffix.lower() == ".psb":
+        return detail_junjun(source, skus, dry_run, force, font)
     work_root = WORK_ROOT
     bg_path = None if dry_run else ensure_detail_bg(work_root, force)
     for sku_dir in sorted(source.iterdir()):
@@ -926,6 +1025,151 @@ def detail(source: Path, skus, dry_run: bool, force: bool,
             work_root / sku_dir.name, out_psd, items, moves, crop_height,
             texts=texts,
             extend={"y": SIZE_CHART_BOTTOM, "dy": extend_delta} if extend_delta else None,
+            out_jpg=out,
+        )
+        print(f"{sku_dir.name}: detail -> {out} + {out_psd.name}")
+
+
+def detail_junjun(source: Path, skus, dry_run: bool, force: bool,
+                  font: str = DEFAULT_FONT):
+    """君君 PSB：首屏 + 15 个模特槽、品牌理念文案、颜色/面料、尺码参考、4 个细节槽。"""
+    work_root = WORK_ROOT
+    bg_path = None if dry_run else ensure_detail_bg(work_root, force, hide=JUNJUN_HIDE_ALL)
+    detail_names = ("平铺展示1", "平铺展示2", "平铺展示3", "平铺展示4 ")
+    for sku_dir in sorted(source.iterdir()):
+        if not sku_dir.is_dir() or (skus and sku_dir.name not in skus):
+            continue
+        images = confirmed_images(sku_dir)
+        if not images:
+            continue
+        clothes = sku_dir / "衣服图"
+        info = read_detail_info(clothes / "详情页信息.xlsx")
+        details = _images_in(clothes / "上装" / "细节", True, min_long=400) + \
+            _images_in(clothes / "下装" / "细节", True, min_long=400)
+
+        charts = []
+        chart_height = JUNJUN_SIZE_RECT[3]
+        layer_dir = work_root / sku_dir.name / "detail_layers"
+        if info.size_images:
+            if len(info.size_images) == 1:
+                data, ext = info.size_images[0]
+                path = layer_dir / f"尺码图_xlsx.{ext}"
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(data)
+                charts = [path]
+            else:
+                parts = []
+                for data, _ in info.size_images:
+                    with Image.open(io.BytesIO(data)) as im:
+                        parts.append(im.convert("RGB"))
+                canvas = _stack_size_images(parts)
+                chart_height = _size_chart_height(
+                    canvas.size, slot_width=JUNJUN_SIZE_RECT[2],
+                    min_height=JUNJUN_SIZE_RECT[3],
+                )
+                path = layer_dir / "尺码图_xlsx_combined.jpg"
+                path.parent.mkdir(parents=True, exist_ok=True)
+                canvas.save(path, format="JPEG", quality=95)
+                charts = [path]
+        delta = chart_height - JUNJUN_SIZE_RECT[3]
+
+        model_imgs = images[1:15]
+        model_used = len(model_imgs)
+        has_info = bool(info.info_text.strip())
+        has_size = bool(charts)
+
+        cuts = []
+        if model_used < 14:
+            cuts.append((JUNJUN_MODEL_TOPS[model_used], JUNJUN_DETAIL_GROUP_TOP))
+        info_top = JUNJUN_INFO_RECT[1]
+        info_bottom = info_top + JUNJUN_INFO_RECT[3]
+        if not has_info and not has_size:
+            cuts.append((info_top, JUNJUN_SIZE_BOTTOM))
+        elif not has_info:
+            cuts.append((info_top, info_bottom))
+        elif not has_size:
+            cuts.append((JUNJUN_SIZE_RECT[1], JUNJUN_SIZE_BOTTOM))
+
+        hide = [f"模特展示{i}" for i in range(model_used + 2, 16)]
+        hide += list(detail_names[len(details[:4]):])
+        if not has_info:
+            hide.append("颜色信息/面料信息")
+        if not has_size:
+            hide.append("尺码参考")
+
+        crop_height = JUNJUN_CANVAS_HEIGHT + delta - sum(b - a for a, b in cuts)
+        suffix = ".psb" if crop_height > 30000 else ".psd"
+        out = sku_dir / "AI成品" / "确认图" / "详情页" / f"{sku_dir.name}_详情页.jpg"
+        out_psd = out.with_suffix(suffix)
+        other_psd = out.with_suffix(".psd" if suffix == ".psb" else ".psb")
+        if out.is_file() and (out_psd.is_file() or other_psd.is_file()) and not force:
+            continue
+
+        if dry_run:
+            print(f"[dry] {sku_dir.name}: 首屏=1 模特={model_used} 细节={len(details[:4])} "
+                  f"信息图={'有' if has_info else '无'} 尺码图={len(charts)} "
+                  f"尺码高={chart_height}{f'(+{delta})' if delta else ''} "
+                  f"砍高={sum(b - a for a, b in cuts)} 输出={suffix}")
+            continue
+
+        bg = remove_vertical_ranges(Image.open(bg_path).convert("RGB"), cuts)
+        bg = _insert_white_rows(bg, shift_y(JUNJUN_SIZE_BOTTOM, cuts), delta)
+        layer_dir.mkdir(parents=True, exist_ok=True)
+        items = []
+
+        def add(name: str, group: str, src: Path, rect, mode: str = "contain"):
+            x, y, w, h = rect
+            new_rect = (x, shift_y(y, cuts, JUNJUN_SIZE_BOTTOM, delta), w, h)
+            canvas = _cover_canvas(src, new_rect, trim=True) if mode == "cover" \
+                else _contain_canvas(src, new_rect)
+            path = layer_dir / f"{name.strip().replace('/', '_')}.jpg"
+            canvas.save(path, format="JPEG", quality=95)
+            bg.paste(canvas, (new_rect[0], new_rect[1]))
+            items.append({
+                "name": name, "group": group,
+                "image": str(path.resolve()),
+                "x": new_rect[0], "y": new_rect[1], "w": new_rect[2], "h": new_rect[3],
+            })
+
+        add("模特展示1", "模特展示", images[0], (0, 0, 1500, 2000), "cover")
+        for n, src in enumerate(model_imgs, 2):
+            top = JUNJUN_MODEL_TOPS[n - 2]
+            add(f"模特展示{n}", "模特展示", src, (0, top, 1500, 2001), "cover")
+        for n, src in enumerate(details[:4], 1):
+            add(detail_names[n - 1], "细节展示", src, JUNJUN_DETAIL_SLOTS[n - 1], "contain")
+        if has_info:
+            info_path = _render_junjun_info(info.info_text, layer_dir / "信息图.jpg")
+            add("颜色信息/面料信息", "颜色信息/面料信息", info_path, JUNJUN_INFO_RECT)
+        if has_size:
+            add("尺码参考", "尺码参考", charts[0],
+                (JUNJUN_SIZE_RECT[0], JUNJUN_SIZE_RECT[1], JUNJUN_SIZE_RECT[2], chart_height))
+
+        texts = []
+        if info.copy_text.strip():
+            _, size = _fit_junjun_copy(info.copy_text, start_size=44)
+            texts.append({
+                "group": "品牌理念", "text": info.copy_text, "font": font, "size": size,
+                "box": [254, 2256, 940, 1217], "justify": "center",
+            })
+
+        moves = []
+        for name, y in (("MODEL SHOW / 模特展示", 5687),
+                        ("DETAIL / 细节展示", JUNJUN_DETAIL_GROUP_TOP),
+                        ("买家须知", 36316)):
+            dy = y - shift_y(y, cuts)
+            if dy:
+                moves.append({"name": name, "dy": dy})
+
+        out.parent.mkdir(parents=True, exist_ok=True)
+        tmp = out.with_suffix(".jpg.part")
+        bg.save(tmp, format="JPEG", quality=92)
+        os.replace(tmp, out)
+        run_detail_layers(
+            work_root / sku_dir.name, out_psd, items, moves, crop_height,
+            texts=texts,
+            extend={"y": JUNJUN_SIZE_BOTTOM, "dy": delta} if delta else None,
+            hide=hide,
+            out_jpg=out,
         )
         print(f"{sku_dir.name}: detail -> {out} + {out_psd.name}")
 
@@ -946,7 +1190,7 @@ def main() -> int:
     parser.add_argument("--project", default="",
                         help="项目名；详情页模板默认从 source 路径推断")
     parser.add_argument("--font", default=DEFAULT_FONT,
-                        help="详情页文字字体；默认 Alibaba PuHuiTi")
+                        help="详情页文字 PostScript 字体名；默认 AlibabaPuHuiTi_3_65_Medium")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--force", action="store_true")
     parser.add_argument("--workers", type=int, default=4)
