@@ -1,7 +1,8 @@
 """88API 客户端：模型查询、付费调用台账、响应解析。
 
 付费安全：发网前先把 api_calls 落库为 sent；结果不明记 unknown。
-是否重试/切模型由 retry_unknown 控制（默认开启），每次尝试单独记账。
+快速 unknown 由 retry_unknown 控制；超时由 retry_timeout 控制（默认关闭）。
+每次尝试单独记账。
 """
 from __future__ import annotations
 
@@ -38,6 +39,7 @@ class ApiResult:
     ext: str | None = None
     error: str = ""
     model: str = ""
+    timed_out: bool = False
 
 
 def list_models(cfg: Config) -> tuple[set[str], str]:
@@ -69,6 +71,13 @@ def _not_sent(exc: Exception) -> bool:
     code = getattr(reason, "errno", None)
     # 只把「连接都没建立」的错误视为未发送；DNS 失败已由 socket.gaierror 覆盖。
     return code in {errno.ECONNREFUSED, errno.EHOSTUNREACH, errno.ENETUNREACH}
+
+
+def _timed_out(exc: Exception) -> bool:
+    reason = getattr(exc, "reason", exc)
+    if isinstance(reason, (socket.timeout, TimeoutError)):
+        return True
+    return "timed out" in str(reason).lower() or "timeout" in str(reason).lower()
 
 
 def _post_json(url: str, api_key: str, body: dict, timeout: int) -> tuple[int, bytes]:
@@ -166,9 +175,12 @@ def _paid_once(
             state, error = "failed_known", f"request not sent: {exc}"
         else:
             state, error = "unknown", f"request state unknown: {exc}"
+        timed_out = _timed_out(exc)
         log.warning("88API %s/%s 调用失败(%s): %s", stage, model, state, exc)
         _finish(conn, call_id, state, None, error, None)
-        return ApiResult(state=state, error=error, model=model)
+        return ApiResult(
+            state=state, error=error, model=model, timed_out=timed_out,
+        )
 
     raw_text = raw.decode("utf-8", "replace")
     text = extract_assistant_text(raw_text) if expect == "text" else raw_text
@@ -236,14 +248,16 @@ def paid_chat(
     """付费调用：失败重试 + 自动切模型。
 
     - failed_known：重试 retry_failed_known 次，再换下一个模型；
-    - unknown：retry_unknown=true（默认）时同样重试并切模型；
-      设为 false 则立即返回，避免超时后重复计费；
+    - 快速 unknown（5xx/200 无图）：retry_unknown=true（默认）时重试并切模型；
+    - 超时 unknown：默认不重试；只有 retry_timeout=true 才重试；
+      避免一个任务在 600 秒超时上重复等几十分钟；
     - 模型顺序：主模型 + image_fallback_models / llm_fallback_models。
     """
     if not cfg.api_key:
         return ApiResult(state="failed_known", error="未配置 API88_KEY", model=model)
     retry_failed = max(0, int(getattr(cfg, "retry_failed_known", 1)))
     retry_unknown = bool(getattr(cfg, "retry_unknown", True))
+    retry_timeout = bool(getattr(cfg, "retry_timeout", False))
     last: ApiResult | None = None
     for candidate in _fallback_models(cfg, model, expect):
         if candidate != model:
@@ -256,8 +270,12 @@ def paid_chat(
             )
             if last.state == "succeeded":
                 return last
-            if last.state == "unknown" and not retry_unknown:
-                return last
+            if last.state == "unknown":
+                if last.timed_out:
+                    if not retry_timeout:
+                        return last
+                elif not retry_unknown:
+                    return last
             if str(last.error or "").startswith("达到每日付费调用上限"):
                 return last
     return last or ApiResult(state="failed_known", error="没有可用模型", model=model)

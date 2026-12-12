@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import socket
 import tempfile
 import unittest
 from pathlib import Path
@@ -63,6 +64,33 @@ class ApiFallbackTest(unittest.TestCase):
         self.assertEqual(result.state, "unknown")
         self.assertEqual(result.model, "primary")
         self.assertEqual(self.rows(), [("unknown", "primary")])
+
+    def test_timeout_is_not_retried_by_default(self):
+        self.cfg.retry_unknown = True
+        self.cfg.retry_timeout = False
+        with patch(
+            "app.api88._post_json",
+            side_effect=socket.timeout("timed out"),
+        ) as post:
+            result = self.call()
+        self.assertEqual(post.call_count, 1)
+        self.assertEqual(result.state, "unknown")
+        self.assertTrue(result.timed_out)
+        self.assertEqual(self.rows(), [("unknown", "primary")])
+
+    def test_timeout_retry_opt_in(self):
+        self.cfg.retry_timeout = True
+        with patch(
+            "app.api88._post_json",
+            side_effect=[socket.timeout("timed out"), text_ok()],
+        ):
+            result = self.call()
+        self.assertEqual(result.state, "succeeded")
+        self.assertEqual(result.model, "fallback-llm")
+        self.assertEqual(self.rows(), [
+            ("unknown", "primary"),
+            ("succeeded", "fallback-llm"),
+        ])
 
     def test_retry_unknown_can_switch(self):
         self.cfg.retry_unknown = True

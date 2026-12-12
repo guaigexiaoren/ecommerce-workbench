@@ -144,11 +144,6 @@ def _process_skip_face(
         out, call = run_variant_generate(
             conn, cfg, task, prompt, plan, out, stage="batch_a_skipface",
         )
-        if not out and call.state == "failed_known":
-            out, call = run_variant_generate(
-                conn, cfg, task, prompt, plan, out,
-                stage="batch_a_skipface", attempt=1,
-            )
         if not out:
             result.update(status="skipface_failed", error=f"{call.state} {call.error}")
             return result
@@ -344,11 +339,6 @@ def process(
                     conn, pcfg, task, desc, front, synth,
                     prompt_file="pilot/face_generate_angle.md",
                 )
-                if not synth and call.state == "failed_known":
-                    synth, call = generate_synthetic_face(
-                        conn, pcfg, task, desc, front, synth,
-                        attempt=1, prompt_file="pilot/face_generate_angle.md",
-                    )
                 if not synth:
                     if real_face_fallback and real_face:
                         synth = Path(real_face)
@@ -437,12 +427,6 @@ def process(
                 conn, pcfg, task, a_prompt, a_plan, a_out, stage="batch_a",
                 aspect_path=task["model_path"] if face_first else None,
             )
-            if not a_path and call.state == "failed_known":
-                a_path, call = run_variant_generate(
-                    conn, pcfg, task, a_prompt, a_plan, a_out,
-                    stage="batch_a", attempt=1,
-                    aspect_path=task["model_path"] if face_first else None,
-                )
             if not a_path:
                 result["A"] = {"face_pass": False, "clean": False, "error": f"{call.state} {call.error}"}
             else:
@@ -497,11 +481,6 @@ def process(
                         error=f"换脸 unknown，不自动重发: {call.error}",
                     )
                     return result
-                if not out and call.state == "failed_known":
-                    out, call = _swap(
-                        conn, pcfg, task, swap_base, synth, path, prompt, stage,
-                        face_first=face_first,
-                    )
                 if not out:
                     result["swap"] = {"stage": stage, "error": f"{call.state} {call.error}"}
                     continue
@@ -561,12 +540,6 @@ def process(
             stage="batch_b", preserve_face=(not masked_model and not defer),
             aspect_path=b_base if face_first else None,
         )
-        if not b_path and call.state == "failed_known":
-            b_path, call = run_variant_generate(
-                conn, pcfg, task, b_prompt, b_plan, b_out,
-                stage="batch_b", attempt=1, preserve_face=(not masked_model and not defer),
-                aspect_path=b_base if face_first else None,
-            )
         if not b_path:
             result.update(status="B_failed", error=f"{call.state} {call.error}")
             return result
@@ -603,11 +576,6 @@ def process(
             conn, pcfg, task, str(b_path), synth, c_out, strong_prompt,
             "batch_post_swap", face_first=face_first,
         )
-        if not c_swap and call.state == "failed_known":
-            c_swap, call = _swap(
-                conn, pcfg, task, str(b_path), synth, c_out, strong_prompt,
-                "batch_post_swap", face_first=face_first,
-            )
         if not c_swap:
             result.update(status="C_failed", error=f"{call.state} {call.error}")
             return result

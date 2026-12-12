@@ -131,13 +131,6 @@ def prepare_one(
             face_view=None if skip_face else "正面",
             skip_face=skip_face,
         )
-        if call is not None and call.state == "failed_known":
-            payload, call = generate_prompts(
-                conn, cfg, task,
-                generation_face=None if skip_face else front,
-                face_view=None if skip_face else "正面",
-                skip_face=skip_face,
-            )
         if call is not None and call.state == "unknown":
             result.update(status="failed", error="服装分析 unknown，不重发")
             conn.execute(
