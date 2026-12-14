@@ -313,20 +313,41 @@ def cmd_serve(cfg: Config, projects: list[str] | None = None,
 
 
 def cmd_review_only(cfg: Config) -> int:
-    """只启动审核台，不跑扫描/Worker（调试或人工处理时用）。"""
+    """启动审核台 + 本地 Worker（处理已排队/重做任务），不跑扫描。"""
     db.init_db(cfg)
     stage_jobs.reap_stale_jobs(cfg)
+    conn = db.connect(cfg)
+    try:
+        recover_inflight(conn, cfg)
+    finally:
+        conn.close()
+
+    stop = threading.Event()
+    workers = []
+    for i in range(max(1, cfg.concurrency)):
+        worker = threading.Thread(
+            target=Pipeline(cfg, stop).worker_loop,
+            daemon=True,
+            name=f"review-worker-{i + 1}",
+        )
+        worker.start()
+        workers.append(worker)
+
     server = make_server(cfg)
     ip = _lan_ip()
     print(f"审核台: http://{ip}:{cfg.review_port}/?token={cfg.review_token}")
     print(f"本机:   http://127.0.0.1:{cfg.review_port}/?token={cfg.review_token}")
+    print(f"后台 Worker: {len(workers)} 个（不扫描，只处理已排队/重做任务）", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
+        stop.set()
         stage_jobs.shutdown_all(cfg)
         server.server_close()
+        for worker in workers:
+            worker.join(timeout=3)
     return 0
 
 

@@ -175,7 +175,7 @@ cd ai-image-pipeline
 # 启动完整服务：扫描 + 出图 + 审核台
 ./scripts/run.sh
 
-# 只启动审核台，不跑任务
+# 启动审核台 + 本地 Worker（处理已排队/重做任务，不扫描新任务）
 ./scripts/py.sh -m app review
 
 # 报告
