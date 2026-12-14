@@ -7,7 +7,7 @@ import logging
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, quote, unquote, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlencode, urlparse
 
 from . import db, deliver, sku_groups, stage_jobs
 from .config import Config
@@ -323,10 +323,16 @@ class ReviewHandler(BaseHTTPRequestHandler):
         return group
 
     def _api_sku_list(self, query: str):
-        cached = _cache_get(self.cfg, "list", query)
-        if cached is not None:
-            return self._json(200, cached)
         qs = parse_qs(query)
+        refresh = qs.get("refresh", ["0"])[0] == "1"
+        cache_key = urlencode(sorted(
+            (key, value) for key, values in qs.items()
+            if key != "refresh" for value in values
+        ))
+        if not refresh:
+            cached = _cache_get(self.cfg, "list", cache_key)
+            if cached is not None:
+                return self._json(200, cached)
         try:
             limit = min(200, max(1, int(qs.get("limit", ["50"])[0])))
             offset = max(0, int(qs.get("offset", ["0"])[0]))
@@ -347,14 +353,16 @@ class ReviewHandler(BaseHTTPRequestHandler):
         finally:
             conn.close()
         data["groups"] = [self._attach_group_urls(g) for g in data["groups"]]
-        _cache_set(self.cfg, "list", query, data)
+        _cache_set(self.cfg, "list", cache_key, data)
         return self._json(200, data)
 
     def _api_sku_detail(self, path: str):
         token = path.strip("/").split("/")[2]
-        cached = _cache_get(self.cfg, "detail", token)
-        if cached is not None:
-            return self._json(200, cached)
+        refresh = parse_qs(urlparse(self.path).query).get("refresh", ["0"])[0] == "1"
+        if not refresh:
+            cached = _cache_get(self.cfg, "detail", token)
+            if cached is not None:
+                return self._json(200, cached)
         conn = db.connect(self.cfg)
         try:
             group = sku_groups.build_group_detail(self.cfg, conn, token)

@@ -381,6 +381,7 @@ const GROUP_FILTERS = [
 let currentGroupFilter = "review";
 let groupPollTimer = null;
 let lastGroupSig = "";
+const AUTO_REFRESH_MS = 60000;
 
 function groupStageBadge(stage, label) {
   return `<span class="badge group-${esc(stage)}">${esc(label || stage)}</span>`;
@@ -421,7 +422,7 @@ function renderGroupCard(g) {
   </a>`;
 }
 
-async function loadGroupList() {
+async function loadGroupList(force = false) {
   const app = document.getElementById("app");
   const projectOptions = projects.map(p =>
     `<option value="${esc(p)}" ${p === currentProject ? "selected" : ""}>${esc(p)}</option>`
@@ -435,10 +436,11 @@ async function loadGroupList() {
       <option value="">全部项目</option>${projectOptions}
     </select>
     <span class="spacer"></span>
-    <button onclick="loadOverview().then(loadGroupList)">刷新</button>
+    <button onclick="loadOverview();loadGroupList(true)">刷新</button>
   </div>`;
   const params = new URLSearchParams({ status: currentGroupFilter, limit: "200" });
   if (currentProject) params.set("project", currentProject);
+  if (force) params.set("refresh", "1");
   try {
     const data = await api(`/api/skus?${params.toString()}`);
     const groups = data.groups || [];
@@ -593,16 +595,17 @@ async function syncConfirm(gid) {
   }
 }
 
-async function loadGroup(gid) {
+async function loadGroup(gid, force = false) {
   const app = document.getElementById("app");
   try {
-    const g = await api(`/api/skus/${gid}`);
+    if (force) lastGroupSig = "";
+    const g = await api(`/api/skus/${gid}${force ? "?refresh=1" : ""}`);
     const sig = JSON.stringify({
       id: g.group_id, stage: g.stage, counts: g.counts, usable: g.usable, post: g.post,
       jobs: (g.jobs || []).map(j => [j.id, j.status]),
       tasks: (g.tasks || []).map(t => [t.id, t.status, t.stage, t.qc_overall, t.has_final, t.attempt]),
     });
-    if (sig === lastGroupSig) return;
+    if (!force && sig === lastGroupSig) return;
     lastGroupSig = sig;
     const c = g.counts || {};
     const u = g.usable || {};
@@ -620,6 +623,7 @@ async function loadGroup(gid) {
           <span>待人工 ${c.review || 0}</span><span>重做 ${c.redo || 0}</span><span>放弃 ${c.abandoned || 0}</span>
           <span>确认图 ${u.confirm_images || 0}</span>
           <span><a href="/">← 返回货号列表</a></span>
+          <button onclick="loadGroup('${gid}', true)">刷新</button>
         </div>
         ${groupProgress(g)}
       </div>
@@ -635,11 +639,12 @@ async function loadGroup(gid) {
       <div class="task-list">${(g.tasks || []).map(t => renderTaskCard(t, gid)).join("")}</div>`;
     if (groupPollTimer) clearInterval(groupPollTimer);
     groupPollTimer = setInterval(() => {
+      if (document.hidden) return;
       if (!document.getElementById("modal").classList.contains("hidden")) return;
       const tag = document.activeElement && document.activeElement.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA") return;
       loadGroup(gid);
-    }, 5000);
+    }, AUTO_REFRESH_MS);
   } catch (e) {
     app.innerHTML = `<div class="banner red">加载货号失败: ${esc(e.message)}</div>`;
   }
@@ -669,7 +674,7 @@ async function boot() {
       if (document.hidden) return;
       loadOverview();
       loadGroupList();
-    }, 5000);
+    }, AUTO_REFRESH_MS);
   }
 }
 
