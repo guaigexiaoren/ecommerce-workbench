@@ -23,8 +23,9 @@ import threading
 import time
 from pathlib import Path
 
-from . import api88, db
+from . import api88, db, stage_jobs
 from .config import Config, load_config
+from .confirm_publish import copy_final_to_confirm, resolve_task_final, restore_confirm
 from .deliver import deliver_tasks, deliver_task
 from .models import (
     ABANDONED, DONE, NEEDS_REVIEW, REDO_QUEUED, UNKNOWN_BILLING,
@@ -254,6 +255,7 @@ def cmd_serve(cfg: Config, projects: list[str] | None = None,
     if removed:
         print(f"清理旧缓存 {removed} 个")
     db.init_db(cfg)
+    stage_jobs.reap_stale_jobs(cfg)
     conn = db.connect(cfg)
     try:
         recover_inflight(conn, cfg)
@@ -301,6 +303,7 @@ def cmd_serve(cfg: Config, projects: list[str] | None = None,
         print("\n正在停止…")
         stop.set()
     finally:
+        stage_jobs.shutdown_all(cfg)
         server.shutdown()
         server.server_close()
         for worker in workers:
@@ -312,6 +315,7 @@ def cmd_serve(cfg: Config, projects: list[str] | None = None,
 def cmd_review_only(cfg: Config) -> int:
     """只启动审核台，不跑扫描/Worker（调试或人工处理时用）。"""
     db.init_db(cfg)
+    stage_jobs.reap_stale_jobs(cfg)
     server = make_server(cfg)
     ip = _lan_ip()
     print(f"审核台: http://{ip}:{cfg.review_port}/?token={cfg.review_token}")
@@ -321,6 +325,7 @@ def cmd_review_only(cfg: Config) -> int:
     except KeyboardInterrupt:
         pass
     finally:
+        stage_jobs.shutdown_all(cfg)
         server.server_close()
     return 0
 
@@ -433,14 +438,23 @@ def cmd_task(cfg: Config, args) -> int:
             if task["status"] != NEEDS_REVIEW:
                 print(f"当前状态 {task['status']} 不能通过")
                 return 1
-            published = publish(cfg, task, approved_by="cli")
+            final = resolve_task_final(cfg, task)
+            if not final:
+                print("成品文件不存在，无法发布")
+                return 1
+            task_view = dict(task)
+            task_view["final_path"] = str(final)
+            published = publish(cfg, task_view, approved_by="cli")
             if not published:
                 print("成品文件不存在，无法发布")
                 return 1
+            confirm_result = copy_final_to_confirm(cfg, task_view, final, approved_by="cli")
             ok = transition(
                 conn, task["id"], task["status"], DONE, task["version"],
                 published_path=str(published), qc_overall="manual_pass", next_run_at=None,
             )
+            if not ok:
+                restore_confirm(confirm_result)
             if ok:
                 conn.execute(
                     "INSERT INTO decisions(task_id, action, note, actor, from_status, to_status, created_at) "

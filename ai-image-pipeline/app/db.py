@@ -101,6 +101,30 @@ CREATE TABLE IF NOT EXISTS alerts (
   resolved_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_alerts_open ON alerts(resolved_at, kind);
+
+CREATE TABLE IF NOT EXISTS sku_jobs (
+  id INTEGER PRIMARY KEY,
+  group_key TEXT NOT NULL,
+  project TEXT NOT NULL,
+  date TEXT NOT NULL DEFAULT '',
+  sku TEXT NOT NULL,
+  stage TEXT NOT NULL,
+  status TEXT NOT NULL,
+  lock_key TEXT NOT NULL DEFAULT 'confirm_workflow',
+  force INTEGER NOT NULL DEFAULT 0,
+  actor TEXT,
+  pid INTEGER,
+  exit_code INTEGER,
+  log_path TEXT,
+  error TEXT,
+  result_json TEXT,
+  created_at TEXT NOT NULL,
+  started_at TEXT,
+  finished_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_sku_jobs_group ON sku_jobs(group_key, id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_sku_jobs_one_running
+  ON sku_jobs(lock_key) WHERE status='RUNNING';
 """
 
 

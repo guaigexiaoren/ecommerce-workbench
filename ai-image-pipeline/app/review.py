@@ -6,10 +6,13 @@ import json
 import logging
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlparse
 
-from . import db
+from . import db, deliver, sku_groups, stage_jobs
 from .config import Config
+from .confirm_publish import (
+    copy_final_to_confirm, resolve_task_final, restore_confirm, sync_group_confirm,
+)
 from .deliver import deliver_task
 from .models import (
     ABANDONED, DONE, GENERATE_RUNNING, NEEDS_REVIEW, PENDING, PROMPT_RUNNING,
@@ -17,7 +20,7 @@ from .models import (
 )
 from .pipeline import publish
 from .prompts import append_feedback
-from .util import mime_for_path, now_iso
+from .util import is_image, mime_for_path, now_iso, prepare_image
 
 log = logging.getLogger(__name__)
 
@@ -63,11 +66,14 @@ class ReviewHandler(BaseHTTPRequestHandler):
             self._set_auth_cookie = True
         return bool(supplied) and hmac.compare_digest(supplied, token)
 
-    def _send(self, code: int, body: bytes = b"", content_type: str = "text/plain; charset=utf-8"):
+    def _send(self, code: int, body: bytes = b"", content_type: str = "text/plain; charset=utf-8",
+              cache_control: str = "no-store", extra_headers: dict | None = None):
         self.send_response(code)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("Cache-Control", cache_control)
+        for key, value in (extra_headers or {}).items():
+            self.send_header(key, str(value))
         if getattr(self, "_set_auth_cookie", False):
             token = self.cfg.review_token
             self.send_header("Set-Cookie", f"review_auth={token}; Path=/; HttpOnly; SameSite=Strict")
@@ -114,18 +120,26 @@ class ReviewHandler(BaseHTTPRequestHandler):
         if not self._auth():
             return self._send(401, "unauthorized".encode())
 
-        if path in ("/", "/index.html") or path.startswith("/task/"):
+        if path in ("/", "/index.html") or path.startswith(("/task/", "/sku/")):
             return self._serve_file("index.html", "text/html; charset=utf-8")
         if path == "/app.js":
             return self._serve_file("app.js", "application/javascript; charset=utf-8")
         if path == "/style.css":
             return self._serve_file("style.css", "text/css; charset=utf-8")
+        if path == "/api/skus":
+            return self._api_sku_list(parsed.query)
+        if path.startswith("/api/skus/"):
+            if path.endswith("/log"):
+                return self._api_sku_job_log(path)
+            return self._api_sku_detail(path)
         if path == "/api/tasks":
             return self._api_task_list(parsed.query)
         if path == "/api/overview":
             return self._api_overview()
         if path.startswith("/api/tasks/"):
             return self._api_task_detail(path)
+        if path.startswith("/img/sku/"):
+            return self._serve_sku_image(path)
         if path.startswith("/img/"):
             return self._serve_image(path)
         return self._send(404, b"not found")
@@ -250,6 +264,204 @@ class ReviewHandler(BaseHTTPRequestHandler):
             conn.close()
         return self._json(200, detail)
 
+    def _query_width(self) -> int:
+        raw = parse_qs(urlparse(self.path).query).get("w", [""])[0]
+        try:
+            width = int(raw)
+        except (TypeError, ValueError):
+            return 0
+        return width if 64 <= width <= 1024 else 0
+
+    def _image_response(self, target: Path):
+        width = self._query_width()
+        if width:
+            try:
+                data, mime = prepare_image(
+                    target, self.cfg.cache_dir / "review_thumbs" / str(width),
+                    max_edge=width,
+                )
+                return self._send(200, data, mime,
+                                  cache_control="private, max-age=300")
+            except Exception:  # noqa: BLE001 - 缩略图失败退回原图
+                pass
+        self._send(200, target.read_bytes(), mime_for_path(target))
+
+    def _group_thumb_url(self, group: dict, thumb: dict) -> str:
+        gid = group["group_id"]
+        if thumb.get("kind") == "model":
+            return f"/img/{thumb['task_id']}/model?w=240"
+        return f"/img/sku/{gid}/{thumb['kind']}/{quote(str(thumb.get('name') or ''), safe='')}?w=240"
+
+    def _attach_group_urls(self, group: dict) -> dict:
+        group["href"] = f"/sku/{group['group_id']}"
+        group["thumb_urls"] = [
+            self._group_thumb_url(group, t) for t in group.get("thumbs", [])
+        ]
+        group.pop("thumbs", None)
+        group.pop("sku_dir", None)
+        return group
+
+    def _api_sku_list(self, query: str):
+        qs = parse_qs(query)
+        try:
+            limit = min(200, max(1, int(qs.get("limit", ["50"])[0])))
+            offset = max(0, int(qs.get("offset", ["0"])[0]))
+        except ValueError:
+            limit, offset = 50, 0
+        conn = db.connect(self.cfg)
+        try:
+            data = sku_groups.aggregate_groups(
+                self.cfg, conn,
+                status=qs.get("status", ["all"])[0],
+                project=qs.get("project", [""])[0].strip(),
+                date=qs.get("date", [""])[0].strip(),
+                q=qs.get("q", [""])[0].strip(),
+                date_from=qs.get("from", [""])[0].strip(),
+                date_to=qs.get("to", [""])[0].strip(),
+                limit=limit, offset=offset,
+            )
+        finally:
+            conn.close()
+        data["groups"] = [self._attach_group_urls(g) for g in data["groups"]]
+        return self._json(200, data)
+
+    def _api_sku_detail(self, path: str):
+        token = path.strip("/").split("/")[2]
+        conn = db.connect(self.cfg)
+        try:
+            group = sku_groups.build_group_detail(self.cfg, conn, token)
+        finally:
+            conn.close()
+        if not group:
+            return self._send(404, b"not found")
+        group = self._attach_group_urls(group)
+        gid = group["group_id"]
+        for task in group.get("tasks", []):
+            task["status_label"] = STATUS_LABELS.get(task["status"], task["status"])
+            task["images"] = {
+                "model": f"/img/{task['id']}/model?w=900",
+                "final": (
+                    f"/img/{task['id']}/final?w=900"
+                    if task.get("final") else None
+                ),
+            }
+            task["has_final"] = bool(task.get("final"))
+            task.pop("model_path", None)
+            task.pop("final", None)
+        artifacts = group.get("artifacts", {})
+        for key in ("confirm", "success", "review", "second"):
+            artifacts[key] = [
+                {
+                    "name": name,
+                    "url": f"/img/sku/{gid}/{key}/{quote(name, safe='')}?w=1200",
+                }
+                for name in artifacts.get(key, [])
+            ]
+        artifacts["ratios"] = {
+            ratio: [
+                {
+                    "name": name,
+                    "url": f"/img/sku/{gid}/confirm/ratio/{quote(ratio, safe='')}/"
+                           f"{quote(name, safe='')}?w=300",
+                }
+                for name in names
+            ]
+            for ratio, names in artifacts.get("ratios", {}).items()
+        }
+        detail = artifacts.get("detail", {})
+        artifacts["detail"] = {
+            **detail,
+            "jpg_url": (
+                f"/img/sku/{gid}/confirm/detail/{quote(detail['jpg'], safe='')}?w=1200"
+                if detail.get("jpg") else None
+            ),
+        }
+        artifacts["slices"] = [
+            {
+                "n": int(Path(name).stem),
+                "url": f"/img/sku/{gid}/confirm/slice/{quote(name, safe='')}?w=300",
+            }
+            for name in artifacts.get("slices", [])
+            if Path(name).stem.isdigit()
+        ]
+        for job in group.get("jobs", []):
+            job["log_url"] = f"/api/skus/{gid}/jobs/{job['id']}/log"
+        return self._json(200, group)
+
+    def _api_sku_job_log(self, path: str):
+        parts = path.strip("/").split("/")
+        if len(parts) < 6:
+            return self._send(404, b"not found")
+        gid, job_id = parts[2], parts[4]
+        try:
+            job_id_int = int(job_id)
+        except ValueError:
+            return self._send(400, b"bad job id")
+        conn = db.connect(self.cfg)
+        try:
+            job = conn.execute(
+                "SELECT * FROM sku_jobs WHERE id=? AND group_key=?",
+                (job_id_int, gid),
+            ).fetchone()
+        finally:
+            conn.close()
+        if not job:
+            return self._send(404, b"not found")
+        data, truncated = stage_jobs.log_tail(job)
+        self._send(
+            200, data, "text/plain; charset=utf-8",
+            extra_headers={
+                "X-Job-Status": job["status"],
+                "X-Log-Truncated": "true" if truncated else "false",
+            },
+        )
+
+    def _serve_sku_image(self, path: str):
+        parts = path.strip("/").split("/")
+        if len(parts) < 5:
+            return self._send(404, b"bad image path")
+        gid = parts[2]
+        identity = sku_groups.decode_group_id(gid)
+        if not identity:
+            return self._send(400, b"bad group id")
+        project, date, sku = identity
+        conn = db.connect(self.cfg)
+        try:
+            rows = conn.execute(
+                "SELECT * FROM tasks WHERE project=? AND sku=? ORDER BY id",
+                (project, sku),
+            ).fetchall()
+        finally:
+            conn.close()
+        tasks = [r for r in rows if sku_groups.derive_date(self.cfg, r) == date]
+        if not tasks:
+            return self._send(404, b"not found")
+        sku_dir = deliver.sku_dir(tasks[0])
+        ai = sku_dir / "AI成品"
+        rest = [unquote(part) for part in parts[3:]]
+        kind = rest[0]
+        try:
+            if kind in ("confirm", "success", "review", "second") and len(rest) == 2:
+                target = ai / {"confirm": "确认图", "success": "成功对比图",
+                               "review": "人工审核", "second": "需二次调整"}[kind] / rest[1]
+            elif kind == "confirm" and rest[1] == "ratio" and len(rest) == 4:
+                target = ai / "确认图" / rest[2] / rest[3]
+            elif kind == "confirm" and rest[1] == "detail" and len(rest) == 3:
+                target = ai / "确认图" / "详情页" / rest[2]
+            elif kind == "confirm" and rest[1] == "slice" and len(rest) == 3:
+                target = ai / "确认图" / "详情页" / "切片" / rest[2]
+            else:
+                return self._send(404, b"unknown image slot")
+        except (IndexError, KeyError):
+            return self._send(404, b"bad image path")
+        if not target.is_file() or not is_image(target):
+            return self._send(404, b"file missing")
+        try:
+            target.resolve().relative_to(sku_dir.resolve())
+        except ValueError:
+            return self._send(403, b"forbidden")
+        return self._image_response(target)
+
     def _serve_image(self, path: str):
         parts = path.strip("/").split("/")
         if len(parts) < 3:
@@ -282,6 +494,9 @@ class ReviewHandler(BaseHTTPRequestHandler):
             target = task["tryon_path"]
         elif slot == "final":
             target = task["final_path"]
+            if not target or not Path(target).is_file():
+                fallback = resolve_task_final(self.cfg, task)
+                target = str(fallback) if fallback else target
         elif slot.startswith("garment/"):
             try:
                 index = int(slot.split("/", 1)[1])
@@ -295,7 +510,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
             return self._send(404, b"file missing")
         if not self._path_allowed(target):
             return self._send(403, b"forbidden")
-        self._send(200, Path(target).read_bytes(), mime_for_path(target))
+        self._image_response(Path(target))
 
     # ---------- POST ----------
     def do_POST(self):
@@ -305,7 +520,81 @@ class ReviewHandler(BaseHTTPRequestHandler):
             return self._send(403, b"forbidden")
         if path.startswith("/api/tasks/") and path.endswith("/decision"):
             return self._api_decision(path)
+        if path.startswith("/api/skus/") and path.endswith("/stage"):
+            return self._api_sku_stage(path)
+        if path.startswith("/api/skus/") and path.endswith("/sync-confirm"):
+            return self._api_sku_sync_confirm(path)
         return self._send(404, b"not found")
+
+    def _sku_rows(self, token: str):
+        identity = sku_groups.decode_group_id(token)
+        if not identity:
+            return None, None
+        project, date, sku = identity
+        conn = db.connect(self.cfg)
+        try:
+            rows = conn.execute(
+                "SELECT * FROM tasks WHERE project=? AND sku=? ORDER BY id",
+                (project, sku),
+            ).fetchall()
+        finally:
+            conn.close()
+        tasks = [r for r in rows if sku_groups.derive_date(self.cfg, r) == date]
+        return tasks, identity
+
+    def _api_sku_stage(self, path: str):
+        parts = path.strip("/").split("/")
+        if len(parts) < 4:
+            return self._send(400, b"bad group path")
+        token = parts[2]
+        payload = self._read_json()
+        stage = str(payload.get("stage") or "")
+        force = bool(payload.get("force"))
+        if stage not in stage_jobs.STAGES:
+            return self._json(400, {"error": f"未知阶段: {stage}"})
+        tasks, identity = self._sku_rows(token)
+        if not tasks or not identity:
+            return self._json(404, {"error": "货号组不存在"})
+        project, date, sku = identity
+        sku_dir = deliver.sku_dir(tasks[0])
+        arts = sku_groups.scan_artifacts(sku_dir)
+        if stage in ("ratios", "detail") and not arts["confirmed"]:
+            return self._json(400, {"error": "没有确认图，请先通过子任务"})
+        if stage == "slice" and not arts["detail_jpg"]:
+            return self._json(400, {"error": "详情页尚未生成，不能切片"})
+        conn = db.connect(self.cfg)
+        try:
+            try:
+                job = stage_jobs.create_job(
+                    self.cfg, conn,
+                    group_key=token, project=project, date=date, sku=sku,
+                    stage=stage, force=force, actor="web",
+                )
+            except RuntimeError as exc:
+                current = stage_jobs.current_running(conn)
+                if current:
+                    return self._json(409, {"error": str(exc), "job_id": current["id"]})
+                return self._json(500, {"error": str(exc)})
+        finally:
+            conn.close()
+        stage_jobs.start_job(
+            self.cfg, job, sku_dir, sku, stage, project, force,
+        )
+        return self._json(202, {
+            "job_id": job["id"], "stage": stage, "status": "RUNNING",
+            "log_url": f"/api/skus/{token}/jobs/{job['id']}/log",
+        })
+
+    def _api_sku_sync_confirm(self, path: str):
+        parts = path.strip("/").split("/")
+        if len(parts) < 4:
+            return self._send(400, b"bad group path")
+        token = parts[2]
+        tasks, _ = self._sku_rows(token)
+        if not tasks:
+            return self._json(404, {"error": "货号组不存在"})
+        results = sync_group_confirm(self.cfg, tasks, approved_by="web")
+        return self._json(200, {"results": results})
 
     def _api_decision(self, path: str):
         try:
@@ -326,12 +615,29 @@ class ReviewHandler(BaseHTTPRequestHandler):
             to_status = None
             fields: dict = {}
 
+            confirm_result = None
             if action == "approve":
                 if status != NEEDS_REVIEW:
                     return self._json(409, {"error": f"当前状态 {status} 不能通过"})
-                published = publish(self.cfg, task, approved_by="web")
+                final = resolve_task_final(self.cfg, task)
+                if not final:
+                    return self._json(400, {"error": "成品文件不存在，无法发布"})
+                task_view = dict(task)
+                task_view["final_path"] = str(final)
+                published = publish(self.cfg, task_view, approved_by="web")
                 if not published:
                     return self._json(400, {"error": "成品文件不存在，无法发布"})
+                try:
+                    confirm_result = copy_final_to_confirm(
+                        self.cfg, task_view, final, approved_by="web",
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    log.exception("写确认图失败 task=%s", task_id)
+                    db.add_alert(
+                        conn, "confirm_copy_failed", project=task["project"],
+                        sku=task["sku"], task_id=task_id, detail=str(exc)[:500],
+                    )
+                    return self._json(500, {"error": f"写确认图失败: {exc}"})
                 to_status = DONE
                 fields = {
                     "published_path": str(published),
@@ -371,6 +677,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 return self._json(400, {"error": f"未知操作: {action}"})
 
             if not transition(conn, task["id"], status, to_status, task["version"], **fields):
+                restore_confirm(confirm_result)
                 conn.rollback()
                 return self._json(409, {"error": "任务状态已变化，请刷新后重试"})
 
