@@ -503,21 +503,25 @@ function renderTaskCard(t, gid) {
     ? statusBadge("DONE", "已确认（历史）")
     : statusBadge(t.status, t.status_label);
   return `<article class="card task-card">
-    <div class="task-head">
-      <div><b>${esc(t.model_name)}</b> ${status}
-        ${qcBadge(t.qc_overall)} ${t.sunglasses_manual ? '<span class="badge NEEDS_REVIEW">墨镜需人工</span>' : ""}</div>
-      <div class="muted small">轮次 ${t.attempt + 1} · <a href="/task/${t.id}">完整记录</a></div>
+    <div class="task-media">
+      <div class="task-compare">
+        ${t.images && t.images.model ? figure(t.images.model, "原模特图") : ""}
+        ${finalFigure}
+      </div>
     </div>
-    <div class="task-compare">
-      ${t.images && t.images.model ? figure(t.images.model, "原模特图") : ""}
-      ${finalFigure}
+    <div class="task-side">
+      <div class="task-head">
+        <div><b>${esc(t.model_name)}</b> ${status}
+          ${qcBadge(t.qc_overall)} ${t.sunglasses_manual ? '<span class="badge NEEDS_REVIEW">墨镜需人工</span>' : ""}</div>
+        <div class="muted small">轮次 ${t.attempt + 1} · <a href="/task/${t.id}">完整记录</a></div>
+      </div>
+      <div class="task-actions">${actions.join("")}</div>
+      ${t.status === "NEEDS_REVIEW" ? `<textarea id="${noteId}" rows="2" placeholder="给下一轮的具体要求"></textarea>` : ""}
+      ${renderTimeline(t)}
+      ${t.last_error ? `<div class="banner amber">${esc(t.last_error)}</div>` : ""}
+      <details><summary>成品质检</summary>${renderQc(t.qc)}</details>
+      <details><summary>人工操作记录</summary>${renderDecisions(t.decisions)}</details>
     </div>
-    ${renderTimeline(t)}
-    ${t.last_error ? `<div class="banner amber">${esc(t.last_error)}</div>` : ""}
-    <details><summary>成品质检</summary>${renderQc(t.qc)}</details>
-    <details><summary>人工操作记录</summary>${renderDecisions(t.decisions)}</details>
-    <div class="task-actions">${actions.join("")}</div>
-    ${t.status === "NEEDS_REVIEW" ? `<textarea id="${noteId}" rows="2" placeholder="给下一轮的具体要求"></textarea>` : ""}
   </article>`;
 }
 
