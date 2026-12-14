@@ -47,7 +47,7 @@ cd ai-image-pipeline
 | `face_name` | 引擎配置 `<名字>.config.json` 里的字段；人脸库目录名前缀。项目目录名和人脸目录名不一致时用（如 `君君项目` → `君君人脸图` 填 `君君`） |
 | `options.face_python` | 人脸流程用的 Python，默认 `~/.venvs/ai-image-pipeline/bin/python` |
 | `options.stage` | 传给 `stage_project.py` 的参数 |
-| `options.scan_projects` / `scan_skus` / `scan_dates` | 限定扫描的项目/货号/日期 |
+| `options.scan_projects` / `scan_skus` / `scan_dates` | 限定扫描的项目/货号/日期；`scan_skus`、`scan_dates` 不写表示该项目下全部货号/日期，适合每天新增目录的正式项目 |
 | `options.prepare` | 传给 `prepare_tasks.py` 的参数 |
 | `options.generate` | 传给 `run_front_only_batch.py` 的参数 |
 | `options.finalize` | 传给 `finalize_with_inswapper.py` 的参数 |
