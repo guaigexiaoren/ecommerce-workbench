@@ -11,8 +11,6 @@
   "options": {
     "face_python": "~/.venvs/ai-image-pipeline/bin/python",
     "scan_projects": ["君君项目"],
-    "scan_skus": ["DQ262q138446p"],
-    "scan_dates": ["12月11"],
     "prepare": {
       "workers": 4,
       "ignore_swappable": true
