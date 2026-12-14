@@ -93,6 +93,18 @@ class OneShotTest(unittest.TestCase):
             self.assertIn("图2 = 目标人脸", prompt)
             self.assertIn("图3 = 上装正面整体图", prompt)
 
+    def test_prompt_keeps_sunglasses(self):
+        with tempfile.TemporaryDirectory() as td:
+            cfg = make_cfg(Path(td))
+            task = make_task()
+            plan = build_reference_plan(cfg, task)
+            prompt = build_one_shot_prompt(
+                task, plan, {"garment_keywords": {}, "length_hint": {}},
+                glasses="sunglasses",
+            )
+            self.assertIn("必须保留墨镜", prompt)
+            self.assertNotIn("输出必须去掉眼镜", prompt)
+
     def test_plan_and_prompt_skip_face(self):
         with tempfile.TemporaryDirectory() as td:
             cfg = make_cfg(Path(td))

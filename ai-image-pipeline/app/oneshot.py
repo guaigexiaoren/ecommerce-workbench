@@ -247,11 +247,23 @@ def build_face_first_prompt(
 
 def build_one_shot_prompt(task, plan: list[dict], analysis: dict,
                           face_view: str | None = None,
-                          skip_face: bool = False) -> str:
+                          skip_face: bool = False,
+                          glasses: str = "") -> str:
     if len(plan) < 2:
         return ""
     task_type = task["task_type"] or ""
     face_label = face_view or "正面"
+    if glasses == "sunglasses":
+        glasses_line = (
+            "- 图1 原模特戴墨镜时，必须保留墨镜、镜框形状和镜片位置；"
+            "不得去掉、重画或换成图2 的眼镜；只替换镜片后的五官、肤色和脸型，"
+            "眼睛被镜片遮挡是正常的。"
+        )
+    else:
+        glasses_line = (
+            f"- 图2 是{face_label}角度；如果图1 原模特戴眼镜而图2 不戴，"
+            "输出必须去掉眼镜；图2 戴眼镜则保留。"
+        )
 
     if task_type == TOP:
         task_line = (
@@ -368,7 +380,7 @@ def build_one_shot_prompt(task, plan: list[dict], analysis: dict,
 
 # 身份/姿势（最高优先级）
 - 输出人物的五官、脸型、眉形、眼睛、鼻子、嘴唇、肤色必须来自图2，不是图1 原模特。
-- 图2 是{face_label}角度；如果图1 原模特戴眼镜而图2 不戴，输出必须去掉眼镜；图2 戴眼镜则保留。
+{glasses_line}
 - 如果图1 有帽子、头发、口罩等遮挡，保留遮挡物，但露出的鼻子、嘴唇、下颌、肤色必须与图2 一致；不得保留图1 原模特的侧脸或正脸轮廓。
 - 只替换头部五官和服装；图1 的发型轮廓、发际线、头部角度、身体、四肢、手部动作、手持物品、姿势、背景必须保持不变。
 - 不得让图1 人物转身正对镜头、站定或重新摆姿势；人物与景物比例协调自然。

@@ -23,7 +23,7 @@ def qc_all_pass() -> dict:
     }
 
 
-def make_task(base: Path, cfg):
+def make_task(base: Path, cfg, glasses: str = ""):
     sku = base / "素材" / "项目A" / "12.8" / "货号1"
     model = sku / "模特图" / "1.png"
     face = base / "face.png"
@@ -49,7 +49,7 @@ def make_task(base: Path, cfg):
             "UPDATE tasks SET prompt_json=? WHERE id=?",
             (json.dumps({
                 "generation_face": str(face), "face_view": "正面",
-                "skip_face": False,
+                "skip_face": False, "glasses": glasses,
                 "reference_plan": [
                     {"index": 1, "path": str(model), "kind": "model", "label": "底图"},
                     {"index": 2, "path": str(face), "kind": "face", "label": "人脸"},
@@ -64,11 +64,11 @@ def make_task(base: Path, cfg):
 
 
 class FinalizePublishTest(unittest.TestCase):
-    def _run(self, td, *, qc=None, status="pass"):
+    def _run(self, td, *, qc=None, status="pass", glasses=""):
         base = Path(td)
         cfg = make_cfg(base)
         db.init_db(cfg)
-        tid, sku, model, face, garment = make_task(base, cfg)
+        tid, sku, model, face, garment = make_task(base, cfg, glasses=glasses)
         run_dir = base / "batch_inswapper"
         task_dir = run_dir / f"task_{tid}"
         task_dir.mkdir(parents=True)
@@ -98,6 +98,23 @@ class FinalizePublishTest(unittest.TestCase):
                 task = conn.execute("SELECT * FROM tasks WHERE id=?", (tid,)).fetchone()
                 self.assertEqual(task["qc_overall"], "pass")
                 self.assertEqual(task["status"], "NEEDS_REVIEW")
+            finally:
+                conn.close()
+
+    def test_sunglasses_pass_still_goes_to_review(self):
+        with tempfile.TemporaryDirectory() as td:
+            cfg, tid, sku, summary = self._run(
+                td, qc=qc_all_pass(), glasses="sunglasses",
+            )
+            self.assertEqual(summary["delivered"], 1)
+            self.assertTrue((sku / "AI成品" / "人工审核" / "1_AI.png").exists())
+            self.assertFalse((sku / "AI成品" / "成功对比图" / "1_AI.png").exists())
+            conn = db.connect(cfg)
+            try:
+                task = conn.execute(
+                    "SELECT * FROM tasks WHERE id=?", (tid,),
+                ).fetchone()
+                self.assertEqual(task["qc_overall"], "manual")
             finally:
                 conn.close()
 

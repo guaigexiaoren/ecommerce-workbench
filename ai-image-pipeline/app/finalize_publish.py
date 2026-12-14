@@ -3,6 +3,7 @@
 新目录（项目/日期/货号）下：
 - QC 干净 -> AI成品/成功对比图/<模特名>_AI + _对比
 - manual / qc_unknown / skip_face -> AI成品/人工审核/
+- 戴墨镜的换脸结果 -> AI成品/人工审核/（即使 QC 通过也人工复核）
 任务状态保持 NEEDS_REVIEW，等人工审核；不自动进确认图。
 """
 from __future__ import annotations
@@ -104,6 +105,14 @@ def publish_finalized(cfg: Config, run_dir: str | Path, ids: set[int] | None = N
                 continue
 
             overall, qc, error = _decision(result)
+            try:
+                prompts = json.loads(task["prompt_json"] or "{}")
+            except (TypeError, ValueError):
+                prompts = {}
+            if prompts.get("glasses") == "sunglasses":
+                overall = "manual"
+                qc = dict(qc) if isinstance(qc, dict) else {}
+                qc["sunglasses_manual"] = True
             target = "成功对比图" if overall == "pass" else "人工审核"
             if dry_run:
                 print(f"task {tid}: {target} <- {final.name} ({overall})")

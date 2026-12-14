@@ -246,6 +246,7 @@ class Pipeline:
                 generation_face=None if skip_face else face["path"],
                 face_view=None if skip_face else face.get("view"),
                 skip_face=skip_face,
+                glasses=face.get("glasses", ""),
             )
             if analysis is not None and analysis.state == "unknown":
                 self._api_failure(conn, task, analysis, PROMPT_RUNNING)

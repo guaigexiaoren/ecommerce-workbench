@@ -281,7 +281,7 @@ python -m app project review --project 12.8
   --source "/Volumes/.../周粥待生成款式图" --run-dir run/project_zhouzhou/face_flow
 ```
 
-- `--ignore-swappable` 不因 `face_swappable=false` 自动跳过；但墨镜/眼镜或眼睛不可见时仍保留原图遮挡物、不换眼，结果进人工审核。
+- `--ignore-swappable` 不因 `face_swappable=false` 自动跳过；墨镜会保留原图镜框并换镜片后的五官/肤色，普通眼镜或眼睛因其他原因不可见时仍保留原图遮挡物、不换脸，结果进人工审核。
 - 完全遮挡、没有换脸价值的任务走无脸一次性出图，结果放 `人工审核/`，不冒充成功。
 - **inswapper 固定用正面脸参考**（`--face-mode front`）。实测 45°–84° 侧脸任务，正面参考比同角度合成脸 `sim_target` 高 0.15–0.24，且没有明显接缝；不要再为换脸额外生成 15°/75° 角度脸。角度脸目录保留，仅供旧流程/试验。
 

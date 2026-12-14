@@ -30,18 +30,28 @@ def _fallback(faces: list[str], reason: str, result: api88.ApiResult | None = No
     }
 
 
+def _mentions_sunglasses(reason: str) -> bool:
+    text = (reason or "").lower()
+    return "墨镜" in text or "sunglasses" in text
+
+
 def keep_glasses_no_swap(face: dict) -> bool:
-    """墨镜/眼镜或眼睛不可见时，保留原遮挡物，不做换眼。"""
-    if face.get("glasses") in ("sunglasses", "eyeglasses"):
+    """普通眼镜或眼睛不可见时保留原遮挡物；墨镜允许换脸并保留镜框。"""
+    glasses = face.get("glasses")
+    reason = str(face.get("reason") or "")
+    if glasses == "sunglasses" or (
+        glasses == "unknown" and _mentions_sunglasses(reason)
+    ):
+        return False
+    if glasses == "eyeglasses":
         return True
     if not face.get("eyes_visible", True):
         return True
     # 兼容旧版选脸响应：没返回 glasses 字段，但 reason 明确提到遮挡。
-    reason = str(face.get("reason") or "")
     return (
-        face.get("glasses", "unknown") == "unknown"
+        glasses == "unknown"
         and not face.get("swappable", True)
-        and any(token in reason for token in ("墨镜", "眼镜", "遮挡"))
+        and any(token in reason for token in ("眼镜", "遮挡"))
     )
 
 
@@ -80,6 +90,8 @@ def select_generation_face(conn, cfg: Config, task) -> dict:
     glasses = str(obj.get("glasses") or "unknown").strip().lower()
     if glasses not in ("none", "sunglasses", "eyeglasses", "unknown"):
         glasses = "unknown"
+    if glasses == "unknown" and _mentions_sunglasses(reason):
+        glasses = "sunglasses"
     eyes_visible = obj.get("eyes_visible")
     if not isinstance(eyes_visible, bool):
         eyes_visible = True
@@ -94,6 +106,9 @@ def select_generation_face(conn, cfg: Config, task) -> dict:
     swappable = obj.get("face_swappable", True)
     if not isinstance(swappable, bool):
         swappable = str(swappable).strip().lower() not in ("false", "0", "no", "")
+    if glasses == "sunglasses":
+        # 墨镜不再作为跳过换脸的理由；保留镜框，只换镜片后的五官和肤色。
+        swappable = True
 
     try:
         idx = int(obj.get("best_face_index"))

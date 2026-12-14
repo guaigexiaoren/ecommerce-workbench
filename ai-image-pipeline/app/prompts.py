@@ -116,6 +116,7 @@ def generate_prompts(
     generation_face: str | None = None,
     face_view: str | None = None,
     skip_face: bool = False,
+    glasses: str = "",
 ) -> tuple[dict, api88.ApiResult | None]:
     """分析服装（版型/面料/长度/细节），拼一次生成提示词。"""
     analysis = template_analysis()
@@ -148,7 +149,9 @@ def generate_prompts(
             log.warning("服装分析模型调用失败(%s)，使用空模板", result.state)
 
     plan = build_reference_plan(cfg, task, generation_face, face_view, skip_face=skip_face)
-    prompt = build_one_shot_prompt(task, plan, analysis, face_view, skip_face=skip_face) if plan else ""
+    prompt = build_one_shot_prompt(
+        task, plan, analysis, face_view, skip_face=skip_face, glasses=glasses,
+    ) if plan else ""
     payload = {
         "one_shot_prompt": prompt,
         "garment_keywords": analysis.get("garment_keywords", {}),
@@ -161,6 +164,7 @@ def generate_prompts(
         "face_view": "" if skip_face else (face_view or ""),
         "face_visible": not skip_face,
         "skip_face": skip_face,
+        "glasses": glasses,
         "risks": analysis.get("risks", []),
     }
     return payload, result

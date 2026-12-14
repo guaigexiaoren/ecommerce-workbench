@@ -413,6 +413,7 @@ def process(
         else:
             a_prompt = build_one_shot_prompt(
                 task, a_plan, analysis, face_view=prompt_view,
+                glasses=str(prompts.get("glasses") or ""),
             ) or prompts.get("one_shot_prompt", "")
         a_out = task_dir / "variantA.png"
         a_path = a_out
@@ -529,6 +530,7 @@ def process(
         else:
             b_prompt = build_one_shot_prompt(
                 task, b_plan, analysis, face_view=prompt_view,
+                glasses=str(prompts.get("glasses") or ""),
             ) or prompts.get("one_shot_prompt", "")
         b_out = task_dir / "variantB.png"
         b_path = b_out
