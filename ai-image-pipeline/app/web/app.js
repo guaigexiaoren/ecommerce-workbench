@@ -360,8 +360,10 @@ async function decide(id, action, note, fromStage, after) {
       method: "POST",
       body: JSON.stringify({ action, note: note || null, from_stage: fromStage || null }),
     });
-    if (after) await after();
-    else await loadDetail(id);
+    if (after) {
+      lastGroupSig = "";
+      await after();
+    } else await loadDetail(id);
   } catch (e) {
     alert("操作失败: " + e.message);
   }
@@ -377,6 +379,7 @@ const GROUP_FILTERS = [
 ];
 let currentGroupFilter = "review";
 let groupPollTimer = null;
+let lastGroupSig = "";
 
 function groupStageBadge(stage, label) {
   return `<span class="badge group-${esc(stage)}">${esc(label || stage)}</span>`;
@@ -565,6 +568,7 @@ async function runStage(gid, stage, force) {
       method: "POST",
       body: JSON.stringify({ stage, force }),
     });
+    lastGroupSig = "";
     await loadGroup(gid);
   } catch (e) {
     alert("执行失败: " + e.message);
@@ -574,6 +578,7 @@ async function runStage(gid, stage, force) {
 async function syncConfirm(gid) {
   try {
     await api(`/api/skus/${gid}/sync-confirm`, { method: "POST", body: "{}" });
+    lastGroupSig = "";
     await loadGroup(gid);
   } catch (e) {
     alert("补确认失败: " + e.message);
@@ -584,6 +589,13 @@ async function loadGroup(gid) {
   const app = document.getElementById("app");
   try {
     const g = await api(`/api/skus/${gid}`);
+    const sig = JSON.stringify({
+      id: g.group_id, stage: g.stage, counts: g.counts, usable: g.usable, post: g.post,
+      jobs: (g.jobs || []).map(j => [j.id, j.status]),
+      tasks: (g.tasks || []).map(t => [t.id, t.status, t.stage, t.qc_overall, t.has_final, t.attempt]),
+    });
+    if (sig === lastGroupSig) return;
+    lastGroupSig = sig;
     const c = g.counts || {};
     const u = g.usable || {};
     const usable = (g.artifacts && g.artifacts.confirm) || [];

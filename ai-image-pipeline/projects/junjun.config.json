@@ -38,7 +38,7 @@
   "min_face_images": 1,
   "watermark_model": "gemini-nano-banana-2.1",
   "review": {
-    "host": "127.0.0.1",
+    "host": "0.0.0.0",
     "port": 8792,
     "token": ""
   }

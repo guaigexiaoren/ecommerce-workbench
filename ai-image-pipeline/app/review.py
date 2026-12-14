@@ -4,6 +4,7 @@ from __future__ import annotations
 import hmac
 import json
 import logging
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlparse
@@ -23,6 +24,26 @@ from .prompts import append_feedback
 from .util import is_image, mime_for_path, now_iso, prepare_image
 
 log = logging.getLogger(__name__)
+
+_GROUP_CACHE: dict = {}
+_CACHE_TTL = {"list": 5.0, "detail": 3.0}
+
+
+def _cache_get(cfg: Config, kind: str, key: str):
+    item = _GROUP_CACHE.get((str(cfg.db_path), kind, key))
+    if item and time.monotonic() - item[0] < _CACHE_TTL[kind]:
+        return item[1]
+    return None
+
+
+def _cache_set(cfg: Config, kind: str, key: str, value) -> None:
+    _GROUP_CACHE[(str(cfg.db_path), kind, key)] = (time.monotonic(), value)
+
+
+def _cache_clear(cfg: Config) -> None:
+    prefix = str(cfg.db_path)
+    for key in [k for k in _GROUP_CACHE if k[0] == prefix]:
+        _GROUP_CACHE.pop(key, None)
 
 STATUS_LABELS = {
     PENDING: "待处理",
@@ -302,6 +323,9 @@ class ReviewHandler(BaseHTTPRequestHandler):
         return group
 
     def _api_sku_list(self, query: str):
+        cached = _cache_get(self.cfg, "list", query)
+        if cached is not None:
+            return self._json(200, cached)
         qs = parse_qs(query)
         try:
             limit = min(200, max(1, int(qs.get("limit", ["50"])[0])))
@@ -323,10 +347,14 @@ class ReviewHandler(BaseHTTPRequestHandler):
         finally:
             conn.close()
         data["groups"] = [self._attach_group_urls(g) for g in data["groups"]]
+        _cache_set(self.cfg, "list", query, data)
         return self._json(200, data)
 
     def _api_sku_detail(self, path: str):
         token = path.strip("/").split("/")[2]
+        cached = _cache_get(self.cfg, "detail", token)
+        if cached is not None:
+            return self._json(200, cached)
         conn = db.connect(self.cfg)
         try:
             group = sku_groups.build_group_detail(self.cfg, conn, token)
@@ -386,6 +414,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
         ]
         for job in group.get("jobs", []):
             job["log_url"] = f"/api/skus/{gid}/jobs/{job['id']}/log"
+        _cache_set(self.cfg, "detail", token, group)
         return self._json(200, group)
 
     def _api_sku_job_log(self, path: str):
@@ -580,6 +609,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
         stage_jobs.start_job(
             self.cfg, job, sku_dir, sku, stage, project, force,
         )
+        _cache_clear(self.cfg)
         return self._json(202, {
             "job_id": job["id"], "stage": stage, "status": "RUNNING",
             "log_url": f"/api/skus/{token}/jobs/{job['id']}/log",
@@ -594,6 +624,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
         if not tasks:
             return self._json(404, {"error": "货号组不存在"})
         results = sync_group_confirm(self.cfg, tasks, approved_by="web")
+        _cache_clear(self.cfg)
         return self._json(200, {"results": results})
 
     def _api_decision(self, path: str):
@@ -697,6 +728,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
                         task_id=task_id, detail=str(exc)[:500],
                     )
             conn.commit()
+            _cache_clear(self.cfg)
             return self._json(200, {"ok": True, "status": to_status})
         finally:
             conn.close()
