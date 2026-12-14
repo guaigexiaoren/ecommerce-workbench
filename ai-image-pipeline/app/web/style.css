@@ -200,3 +200,4 @@ summary { cursor: pointer; color: var(--blue); }
 .timeline li { font-size: 12px; padding: 3px 9px; border-radius: 999px; background: #f3f4f6; color: var(--muted); }
 .timeline li.done { background: #dcfce7; color: var(--green); }
 .timeline li.active { background: #fff4e5; color: var(--amber); }
+.badge.group-redo { background: #e0e7ff; color: #3730a3; }

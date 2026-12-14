@@ -372,6 +372,7 @@ async function decide(id, action, note, fromStage, after) {
 const GROUP_FILTERS = [
   ["review", "待人工"],
   ["running", "进行中"],
+  ["redo", "重做排队"],
   ["approved", "待后段"],
   ["complete", "已完成"],
   ["all", "全部"],
@@ -392,6 +393,7 @@ function groupProgress(g) {
   return `<div class="group-progress">
     <span>通过 <b>${c.done || 0}</b>/${c.total || 0}</span>
     <span>待人工 <b>${c.review || 0}</b></span>
+    <span>重做 <b>${c.redo || 0}</b></span>
     <span>放弃 <b>${c.abandoned || 0}</b></span>
     <span>确认图 <b>${u.confirm_images || 0}</b></span>
     <span>比例 <b>${(p.ratios && p.ratios.complete) ? "✓" : "-"}</b></span>
@@ -444,6 +446,7 @@ async function loadGroupList() {
     document.getElementById("overview").innerHTML = `
       <span>货号组 <b>${s.total || 0}</b></span>
       <span>待人工 <b>${s.review || 0}</b></span>
+      <span>重做 <b>${s.redo || 0}</b></span>
       <span>待后段 <b>${s.approved || 0}</b></span>
       <span>已完成 <b>${s.complete || 0}</b></span>
       <span>无可用图 <b>${s.no_usable || 0}</b></span>`;
@@ -471,9 +474,10 @@ function renderTimeline(t) {
     decisions.some(d => d.action === "abandon");
   const qcDone = Boolean(t.qc_overall || (t.qc && t.qc.items));
   const humanActive = t.stage === "review" || t.stage === "confirmed_historical";
+  const redoQueued = t.status === "REDO_QUEUED";
   const steps = [
     ["开始", "done"],
-    ["生成", (Boolean(t.has_final) || t.stage === "running") ? "done" : "active"],
+    ["生成", redoQueued ? "active" : ((Boolean(t.has_final) || t.stage === "running") ? "done" : "active")],
     ["QC", qcDone ? "done" : "active"],
     ["人工", (hasApprove || hasRedo || hasAbandon) ? "done" : (humanActive ? "active" : "")],
     ...(hasRedo ? [["二次生成", Boolean(t.has_final) ? "done" : "active"], ["二次QC", qcDone ? "done" : "active"]] : []),
@@ -613,7 +617,7 @@ async function loadGroup(gid) {
         <h2>${esc(g.project)} / ${esc(g.date || "无日期")} / ${esc(g.sku)} ${groupStageBadge(g.stage, g.stage_label)}</h2>
         <div class="detail-meta">
           <span>子任务 ${c.total || 0}</span><span>通过 ${c.done || 0}</span>
-          <span>待人工 ${c.review || 0}</span><span>放弃 ${c.abandoned || 0}</span>
+          <span>待人工 ${c.review || 0}</span><span>重做 ${c.redo || 0}</span><span>放弃 ${c.abandoned || 0}</span>
           <span>确认图 ${u.confirm_images || 0}</span>
           <span><a href="/">← 返回货号列表</a></span>
         </div>

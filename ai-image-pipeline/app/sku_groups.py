@@ -21,6 +21,7 @@ STAGE_LABELS = {
     "review": "待人工",
     "second": "待二次处理",
     "pending": "待开始",
+    "redo": "重做排队",
     "approved": "已通过·待后段",
     "missing_confirm": "待补确认图",
     "no_usable": "无可用图",
@@ -268,7 +269,9 @@ def summarize_group(cfg: Config, tasks: list) -> dict:
         stage = "review"
     elif arts["second"]:
         stage = "second"
-    elif counts["pending"] or counts["redo"]:
+    elif counts["redo"]:
+        stage = "redo"
+    elif counts["pending"]:
         stage = "pending"
     elif complete:
         stage = "complete"
@@ -306,7 +309,8 @@ def summarize_group(cfg: Config, tasks: list) -> dict:
             "running": counts["running"],
             "unknown": counts["blocked"],
             "abandoned": counts["abandoned"],
-            "pending": counts["pending"] + counts["redo"],
+            "pending": counts["pending"],
+            "redo": counts["redo"],
             "no_final": counts["no_final"],
             "second_pending": len(arts["second"]),
         },
@@ -349,6 +353,7 @@ def aggregate_groups(cfg: Config, conn, *, status: str = "all",
         "total": len(groups),
         "review": sum(1 for g in groups if g["stage"] == "review"),
         "running": sum(1 for g in groups if g["stage"] == "running"),
+        "redo": sum(1 for g in groups if g["stage"] == "redo"),
         "approved": sum(1 for g in groups if g["stage"] == "approved"),
         "complete": sum(1 for g in groups if g["stage"] == "complete"),
         "no_usable": sum(1 for g in groups if g["stage"] == "no_usable"),
