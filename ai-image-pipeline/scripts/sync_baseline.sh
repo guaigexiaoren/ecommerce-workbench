@@ -7,16 +7,29 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-if pgrep -f 'run_front_only_batch\.py|finalize_with_inswapper\.py|prepare_tasks\.py|confirm_workflow\.py' >/dev/null 2>&1; then
-  echo "检测到流水线进程在跑；先暂停任务，再同步代码。" >&2
-  exit 2
-fi
-
 if [ -n "$(git status --porcelain)" ]; then
   echo "工作区有未提交改动，停止同步：" >&2
   git status --short >&2
   exit 2
 fi
+
+pipeline_pattern='run_front_only_batch\.py|finalize_with_inswapper\.py|prepare_tasks\.py|confirm_workflow\.py'
+
+pipeline_pids_in_root() {
+  local pid cmd cwd
+  for pid in ${(f)"$(pgrep -f "$pipeline_pattern" 2>/dev/null || true)"}; do
+    [ -n "$pid" ] || continue
+    cmd="$(ps -p "$pid" -o command= 2>/dev/null || true)"
+    if [[ "$cmd" == *"$ROOT"* ]]; then
+      printf '%s\n' "$pid"
+      continue
+    fi
+    cwd="$(lsof -a -p "$pid" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p' | head -n 1)"
+    if [[ -n "$cwd" && ( "$cwd" == "$ROOT" || "$cwd" == "$ROOT"/* ) ]]; then
+      printf '%s\n' "$pid"
+    fi
+  done
+}
 
 if [ "${AI_SYNC_FETCH:-0}" = "1" ]; then
   git fetch --quiet origin refactor/unify-projects || true
@@ -34,6 +47,12 @@ fi
 TARGET="$(git rev-parse "${BASE_REF}^{commit}")"
 CURRENT="$(git rev-parse HEAD)"
 if [ "$CURRENT" != "$TARGET" ]; then
+  pids=("${(@f)$(pipeline_pids_in_root)}")
+  pids=(${pids:#})
+  if (( ${#pids} > 0 )); then
+    echo "当前 worktree 有流水线进程在跑（PID: ${(j:, :)pids}）；先暂停，再同步代码。" >&2
+    exit 2
+  fi
   echo "同步代码：${CURRENT:0:7} -> ${TARGET:0:7}"
   git switch --detach "$TARGET"
 else

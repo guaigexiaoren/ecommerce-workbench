@@ -4,7 +4,7 @@
 
 ## 每次开始项目任务前必须做
 
-1. 先暂停当前流水线任务，确认没有正在跑的 generate/finalize/second 进程。
+1. 先暂停当前项目的流水线任务，确认当前 worktree 没有正在跑的 generate/finalize/second 进程；其他项目、其他 worktree 在跑不影响。
 2. 在本目录运行：
 
    ```bash
