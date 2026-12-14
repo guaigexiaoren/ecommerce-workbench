@@ -19,7 +19,7 @@ const FILTERS = [
   ["REDO_QUEUED", "重做中"],
 ];
 
-let currentFilter = "all";
+let currentFilter = "NEEDS_REVIEW";
 let currentProject = "";
 let currentFrom = "";
 let currentTo = "";
@@ -279,6 +279,8 @@ async function loadDetail(id) {
     const faceFigures = faces.map((_, i) =>
       figure(`/img/${id}/face/${i}`, `人脸图 ${i + 1}`)
     ).join("");
+    const p = t.prompt_json || {};
+    const glassesText = ({sunglasses: "墨镜", eyeglasses: "普通眼镜", none: "无"})[p.glasses] || "未知";
     let banner = "";
     if (t.status === "UNKNOWN_BILLING") {
       banner = `<div class="banner red"><b>计费不明：</b>${esc(t.last_error || "上次付费请求结果未知")}。系统可能已按配置重试/切模型，仍无法确认，请人工处置。</div>`;
@@ -295,20 +297,26 @@ async function loadDetail(id) {
           <span>类型 ${esc(t.task_type || "-")}</span>
           <span>轮次 ${t.attempt + 1}</span>
           <span>质检 ${esc(t.qc_overall || "-")}</span>
+          <span>换脸 ${p.skip_face ? "否" : "是"}</span>
+          <span>眼镜 ${glassesText}</span>
+          ${p.face_view ? `<span>角度 ${esc(p.face_view)}</span>` : ""}
           <span class="mono">key ${esc(t.task_key)}</span>
           <span>更新 ${esc(fmtTime(t.updated_at))}</span>
           <span><a href="/">← 返回列表</a></span>
         </div>
       </div>
-      <div class="grid3">
-        <div class="card"><h3>输入：模特图 / 人脸图</h3><div class="img-grid">
-          ${figure(`/img/${id}/model`, "模特原图")}
+      <div class="card compare-card">
+        <h3>换脸前后对比</h3>
+        <div class="compare-grid">
+          ${figure(`/img/${id}/model`, "原模特图")}
+          ${t.final_path ? figure(`/img/${id}/final`, "最终成品（换脸后）") : '<div class="compare-empty">尚未生成成品</div>'}
+        </div>
+      </div>
+      <div class="grid2">
+        <div class="card"><h3>目标人脸参考</h3><div class="img-grid">
           ${faceFigures || '<span class="muted">无</span>'}
         </div></div>
-        <div class="card"><h3>一次生成成品</h3><div class="img-grid">
-          ${t.final_path ? figure(`/img/${id}/final`, "成品") : '<span class="muted">尚未生成成品</span>'}
-        </div></div>
-        <div class="card"><h3>参考：衣服图（${(t.clothing_paths || []).length} 张）</h3><div class="img-grid">${clothing}</div></div>
+        <div class="card"><h3>衣服图（${(t.clothing_paths || []).length} 张）</h3><div class="img-grid">${clothing}</div></div>
       </div>
 
       <div class="card" style="margin-top:16px"><h3>成品质检（8 项）</h3>${renderQc(t.qc_json)}</div>
