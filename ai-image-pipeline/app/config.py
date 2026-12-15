@@ -63,6 +63,7 @@ class Config:
     min_face_images: int = 4
     ps_max_upload_mb: int = 25
     nas_dir: str = ""
+    nas_unc_root: str = ""
     layout: str = "legacy"
     fixed_library: str = ""
     face_name: str = ""
@@ -71,6 +72,7 @@ class Config:
     try_variant_a: bool = True
     mask_model_face: bool = False
     face_defer: bool = False
+    config_path: Path | None = None
 
     def ensure_dirs(self) -> None:
         for d in (self.run_dir, self.artifacts_dir, self.cache_dir, self.logs_dir):
@@ -170,6 +172,7 @@ def load_config(path: str | os.PathLike | None = None) -> Config:
         min_face_images=max(0, int(raw.get("min_face_images", 4))),
         ps_max_upload_mb=max(1, int(raw.get("ps_max_upload_mb", 25))),
         nas_dir=str(raw.get("nas_dir", "")).strip(),
+        nas_unc_root=str(raw.get("nas_unc_root", "")).strip(),
         layout=str(raw.get("layout", "legacy")).strip() or "legacy",
         fixed_library=str(raw.get("fixed_library", "")).strip(),
         face_name=str(raw.get("face_name", "")).strip(),
@@ -178,6 +181,7 @@ def load_config(path: str | os.PathLike | None = None) -> Config:
         try_variant_a=bool(raw.get("try_variant_a", True)),
         mask_model_face=bool(raw.get("mask_model_face", False)),
         face_defer=bool(raw.get("face_defer", False)),
+        config_path=cfg_path.resolve(),
     )
     cfg.ensure_dirs()
     return cfg

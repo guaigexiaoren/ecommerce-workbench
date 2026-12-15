@@ -25,7 +25,9 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from app import db  # noqa: E402
+from app import psd_slices  # noqa: E402
 from app.config import load_config  # noqa: E402
+from app.confirm_order import needs_detail_rebuild, ordered_confirmed_images  # noqa: E402
 from app.detail_info import read_detail_info  # noqa: E402
 from app.watermark_audit import audit_project  # noqa: E402
 
@@ -33,9 +35,9 @@ PSD_ROOT = Path("/Volumes/AI作图/内部项目/AI 项目/固定资料库")
 DEFAULT_FONT = "AlibabaPuHuiTi_3_65_Medium"
 RATIO_PSD_ROOT = PSD_ROOT / "主图比例"
 RATIOS = {
-    "1比1": ("1比1.psd", (176, -6, 1088, 1452)),
-    "3比4": ("3比4.psd", (0, 0, 1440, 1920)),
-    "9比16": ("9比16.psd", (-90, 0, 1620, 2160)),
+    "1比1": "1比1.psd",
+    "3比4": "3比4.psd",
+    "9比16": "9比16.psd",
 }
 WATERMARK_PROMPT = (
     "Remove ALL white text at the bottom edge, including every letter of the brand name "
@@ -44,7 +46,7 @@ WATERMARK_PROMPT = (
     "naturally. Keep the person, clothing, pose, background, crop and lighting exactly "
     "unchanged. Output one photorealistic image."
 )
-DETAIL_TEMPLATE = PSD_ROOT / "详情页" / "浪清详情页(模板).psd"
+DETAIL_TEMPLATE = PSD_ROOT / "详情页" / "浪清详情页(模板).psb"
 DETAIL_TEMPLATE_OVERRIDE: Path | None = None
 WORK_ROOT = Path("run") / "confirm_work"
 DETAIL_HIDE = [
@@ -52,6 +54,7 @@ DETAIL_HIDE = [
     "白底1", "白底2", "白底3", "白底4", "白底5", "白底6",
     "细节1", "细节2", "细节3", "细节4",
     "模特1", "模特2", "模特3", "模特4", "模特5", "模特6",
+    "模特7", "模特8", "模特9", "模特10",
 ]
 DETAIL_SLOTS = {
     "首屏1": (-1, 37, 1443, 1928),
@@ -71,31 +74,29 @@ DETAIL_SLOTS = {
     "模特4": (-4, 14386, 1449, 1917),
     "模特5": (-4, 16426, 1449, 1917),
     "模特6": (-4, 18460, 1449, 1917),
+    "模特7": (-4, 20508, 1449, 1917),
+    "模特8": (-4, 22536, 1449, 1917),
+    "模特9": (-4, 24576, 1449, 1917),
+    "模特10": (-4, 26610, 1449, 1917),
 }
+DETAIL_CANVAS_HEIGHT = 32054
 SIZE_CHART_RECT = (56, 3085, 1325, 483)
 SIZE_CHART_WIDTH = SIZE_CHART_RECT[2]
 SIZE_CHART_MIN_HEIGHT = SIZE_CHART_RECT[3]
 SIZE_CHART_MAX_HEIGHT = 1800
 SIZE_CHART_BOTTOM = SIZE_CHART_RECT[1] + SIZE_CHART_RECT[3]
 
-# 君君模板（1500x37556 PSB）：15 个模特槽、1 个首屏、4 个平铺细节槽。
-JUNJUN_CANVAS_HEIGHT = 37556
-JUNJUN_MODEL_TOPS = tuple(5873 + i * 2060 for i in range(14))  # 模特展示2..15
-JUNJUN_DETAIL_SLOTS = (
-    (30, 34999, 704, 607),
-    (766, 34999, 704, 607),
-    (30, 35637, 704, 607),
-    (766, 35637, 704, 607),
-)
-JUNJUN_DETAIL_GROUP_TOP = 34843
+# 君君模板（1500x33986 PSB）：15 个模特槽、1 个首屏；细节/尺码/信息组不显示。
+JUNJUN_CANVAS_HEIGHT = 33986
+JUNJUN_MODEL_TOPS = tuple(3873 + i * 2060 for i in range(14))  # 模特展示2..15
+JUNJUN_MODEL_BOTTOM = 32654
+JUNJUN_BRAND_BOTTOM = 3564
+JUNJUN_MODEL_LABEL_TOP = 3687
+JUNJUN_BUYER_TOP = 32789
 JUNJUN_COPY_TOP = 2256
-JUNJUN_INFO_RECT = (20, 3717, 1460, 853)
-JUNJUN_SIZE_RECT = (20, 4624, 1460, 853)
-JUNJUN_SIZE_BOTTOM = JUNJUN_SIZE_RECT[1] + JUNJUN_SIZE_RECT[3]
 JUNJUN_HIDE_ALL = tuple(
     [f"模特展示{i}" for i in range(1, 16)]
-    + ["平铺展示1", "平铺展示2", "平铺展示3", "平铺展示4 ",
-       "颜色信息/面料信息", "尺码参考"]
+    + ["细节展示", "尺码参考", "颜色信息/面料信息"]
 )
 MANUAL_MARK = "AI处理不了"
 WHITE_ROW_TOPS = (4000, 4626, 5249)
@@ -103,8 +104,9 @@ WHITE_BOTTOM = 5836
 DETAIL_TOPS = (5990, 6751, 7512)
 DETAIL_BOTTOM = 7990
 MODEL_LABEL_TOP = 8135
-MODEL_TOPS = (8282, 10317, 12358, 14386, 16426, 18460)
-MODEL_BOTTOM = 20377
+MODEL_TOPS = (8282, 10317, 12358, 14386, 16426, 18460,
+              20508, 22536, 24576, 26610)
+MODEL_BOTTOM = 28527
 DETAIL_GROUPS = {
     "首屏1": "首屏",
     "白底1": "白底", "白底2": "白底", "白底3": "白底",
@@ -112,6 +114,8 @@ DETAIL_GROUPS = {
     "细节1": "细节", "细节2": "细节", "细节3": "细节", "细节4": "细节",
     "模特1": "模特展示", "模特2": "模特展示", "模特3": "模特展示",
     "模特4": "模特展示", "模特5": "模特展示", "模特6": "模特展示",
+    "模特7": "模特展示", "模特8": "模特展示", "模特9": "模特展示",
+    "模特10": "模特展示",
     "尺码图": "尺码表",
 }
 
@@ -463,24 +467,62 @@ def _psd_job(jsx_path: Path, params: dict, work: Path) -> Path:
     return job
 
 
-def ensure_bg(ratio: str, force: bool = False) -> Path:
-    template_name, _ = RATIOS[ratio]
+def _cache_meta(template: Path, **extra) -> dict:
+    return {
+        "template": str(template),
+        "mtime_ns": template.stat().st_mtime_ns,
+        **extra,
+    }
+
+
+def _cache_meta_ok(meta_path: Path, template: Path, **extra) -> dict | None:
+    if not meta_path.is_file():
+        return None
+    try:
+        data = json.loads(meta_path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return None
+        if data.get("template") != str(template):
+            return None
+        if data.get("mtime_ns") != template.stat().st_mtime_ns:
+            return None
+        for key, value in extra.items():
+            if data.get(key) != value:
+                return None
+        return data
+    except (OSError, ValueError):
+        return None
+
+
+def ensure_bg(ratio: str, force: bool = False) -> tuple[Path, tuple[int, int, int, int]]:
+    template_name = RATIOS[ratio]
+    template = RATIO_PSD_ROOT / template_name
     bg_dir = WORK_ROOT / "psd_bg"
     out = bg_dir / f"{ratio}.png"
+    meta_path = out.with_suffix(".json")
     if out.is_file() and not force:
-        return out
+        meta = _cache_meta_ok(meta_path, template)
+        if meta:
+            rect = meta.get("rect")
+            if isinstance(rect, list) and len(rect) == 4:
+                return out, tuple(int(v) for v in rect)
     bg_dir.mkdir(parents=True, exist_ok=True)
     work = WORK_ROOT / "psd_job" / ratio
     work.mkdir(parents=True, exist_ok=True)
     job = _psd_job(ROOT / "scripts" / "psd_bg.jsx", {
-        "template": str(RATIO_PSD_ROOT / template_name), "layer": "1 (1)",
+        "template": str(template), "layer": "1 (1)",
         "out": str(out.resolve()),
     }, work)
     proc = _run(["osascript", "-e",
                  f'tell application "Adobe Photoshop 2025" to do javascript file POSIX file "{job}"'])
     if proc.returncode != 0 or not out.is_file():
         raise RuntimeError(f"PSD background export failed: {proc.stderr}")
-    return out
+    match = re.search(r"OK:(-?\d+),(-?\d+),(\d+),(\d+)", proc.stdout or "")
+    if not match:
+        raise RuntimeError(f"PSD layer bounds export failed: {proc.stdout} {proc.stderr}")
+    rect = tuple(int(match.group(i)) for i in range(1, 5))
+    _write_json(meta_path, _cache_meta(template, rect=list(rect)))
+    return out, rect
 
 
 def _natural(text: str):
@@ -488,19 +530,7 @@ def _natural(text: str):
 
 
 def confirmed_images(sku_dir: Path):
-    root = sku_dir / "AI成品" / "确认图"
-    if not root.is_dir():
-        return []
-    chosen = {}
-    for path in root.iterdir():
-        if not path.is_file() or path.suffix.lower() not in (".jpg", ".jpeg", ".png"):
-            continue
-        stem = path.name.split("_AI", 1)[0]
-        score = 1 if "_已处理" in path.name else 0
-        candidate = (score, path.stat().st_mtime, path)
-        if stem not in chosen or candidate[:2] > chosen[stem][:2]:
-            chosen[stem] = candidate
-    return [p for *_, p in sorted(chosen.values(), key=lambda x: _natural(x[2].name))]
+    return ordered_confirmed_images(sku_dir)
 
 
 def _ink_mask(im: Image.Image, white: int = 245):
@@ -680,7 +710,7 @@ def ratios(source: Path, skus, dry_run: bool, force: bool):
                 )
         for src in images:
             base = None
-            for ratio, (_, rect) in RATIOS.items():
+            for ratio in RATIOS:
                 out_dir = sku_dir / "AI成品" / "确认图" / ratio
                 out = out_dir / f"{src.stem}.jpg"
                 if out.is_file() and not force:
@@ -694,7 +724,8 @@ def ratios(source: Path, skus, dry_run: bool, force: bool):
                 if not bgs:
                     bgs = {r: ensure_bg(r, force) for r in RATIOS}
                 out_dir.mkdir(parents=True, exist_ok=True)
-                bg = Image.open(bgs[ratio]).convert("RGB")
+                bg_path, rect = bgs[ratio]
+                bg = Image.open(bg_path).convert("RGB")
                 canvas = ImageOps.fit(base, (rect[2], rect[3]), method=Image.LANCZOS)
                 bg.paste(canvas, (rect[0], rect[1]))
                 tmp = out.with_suffix(".jpg.part")
@@ -755,17 +786,21 @@ def ensure_detail_bg(work_root: Path, force: bool = False, hide=None) -> Path:
     work = work_root / "detail"
     work.mkdir(parents=True, exist_ok=True)
     out = work / "detail_bg.jpg"
+    meta_path = out.with_suffix(".json")
+    hide_list = list(hide if hide is not None else DETAIL_HIDE)
     if out.is_file() and not force:
-        return out
+        if _cache_meta_ok(meta_path, DETAIL_TEMPLATE, hide=hide_list):
+            return out
     job = _psd_job(ROOT / "scripts" / "psd_detail_bg.jsx", {
         "template": str(DETAIL_TEMPLATE),
-        "hide": list(hide if hide is not None else DETAIL_HIDE),
+        "hide": hide_list,
         "out": str(out.resolve()),
     }, work)
     proc = _run(["osascript", "-e",
                  f'tell application "Adobe Photoshop 2025" to do javascript file POSIX file "{job}"'])
     if proc.returncode != 0 or not out.is_file() or "MISSING" in proc.stdout:
         raise RuntimeError(f"detail background export failed: {proc.stdout} {proc.stderr}")
+    _write_json(meta_path, _cache_meta(DETAIL_TEMPLATE, hide=hide_list))
     return out
 
 
@@ -783,7 +818,7 @@ def detail_cuts(nw: int, nd: int, nm: int):
         cuts.append((DETAIL_TOPS[1], DETAIL_BOTTOM))
     elif nd == 2:
         cuts.append((DETAIL_TOPS[2], DETAIL_BOTTOM))
-    if nm < 6:
+    if nm < len(MODEL_TOPS):
         cuts.append((MODEL_TOPS[nm] if nm > 0 else MODEL_TOPS[0], MODEL_BOTTOM))
     return cuts
 
@@ -843,19 +878,62 @@ def run_detail_layers(work: Path, out_psd: Path, items, moves, crop_height: int,
         raise RuntimeError(f"detail PSD failed: {proc.stdout} {proc.stderr}")
 
 
-def slice_detail_jpg(src: Path, out_dir: Path, count: int = 15) -> int:
+def _detail_suffix(height: int) -> str:
+    return ".psb" if height > 30000 else ".psd"
+
+
+def _remove_other_detail_psd(out_psd: Path) -> None:
+    other = out_psd.with_suffix(".psd" if out_psd.suffix.lower() == ".psb" else ".psb")
+    if other.is_file():
+        try:
+            other.unlink()
+        except OSError:
+            pass
+
+
+def _write_detail_sidecar(out_jpg: Path, template: Path, crop_height: int,
+                          cuts, extend_y: int = 0, extend_dy: int = 0) -> None:
+    width, _ = psd_slices.read_psd_canvas(template)
+    bounds = psd_slices.map_slice_bounds(
+        template, cuts, extend_y, extend_dy, crop_height
+    )
+    if not bounds:
+        raise RuntimeError(f"无法根据模板生成切片边界: {template}")
+    psd_slices.write_slice_sidecar(out_jpg, template, width, crop_height, bounds)
+
+
+def slice_detail_jpg(src: Path, out_dir: Path, bounds=None, count: int = 15) -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
     with Image.open(src) as im:
         w, h = im.size
-        for i in range(count):
-            top = round(i * h / count)
-            bottom = round((i + 1) * h / count)
+        if bounds is None:
+            bounds = [
+                (round(i * h / count), round((i + 1) * h / count))
+                for i in range(count)
+            ]
+        else:
+            cleaned = []
+            for top, bottom in bounds:
+                a, b = max(0, int(top)), min(h, int(bottom))
+                if b > a:
+                    cleaned.append((a, b))
+            if cleaned and cleaned[-1][1] < h:
+                cleaned[-1] = (cleaned[-1][0], h)
+            bounds = cleaned
+        for i, (top, bottom) in enumerate(bounds, 1):
             part = im.crop((0, top, w, bottom))
-            out = out_dir / f"{i + 1}.jpg"
+            out = out_dir / f"{i}.jpg"
             tmp = out.with_suffix(".jpg.part")
             part.save(tmp, format="JPEG", quality=95, subsampling=0)
             os.replace(tmp, out)
-    return count
+    keep = {f"{i}.jpg" for i in range(1, len(bounds) + 1)}
+    for old in out_dir.glob("*.jpg"):
+        if old.stem.isdigit() and old.name not in keep:
+            try:
+                old.unlink()
+            except OSError:
+                pass
+    return len(bounds)
 
 
 def slice_all(source: Path, skus, dry_run: bool, force: bool):
@@ -866,13 +944,24 @@ def slice_all(source: Path, skus, dry_run: bool, force: bool):
         if not src.is_file():
             continue
         out_dir = src.parent / "切片"
-        if not force and all((out_dir / f"{i}.jpg").is_file() for i in range(1, 16)):
-            continue
+        bounds = psd_slices.read_slice_sidecar(src)
+        if bounds:
+            expected = len(bounds)
+        else:
+            print(f"{sku_dir.name}: 详情页缺少模板切片信息，按旧 15 等分处理", flush=True)
+            expected = psd_slices.LEGACY_SLICE_COUNT
+        slice_paths = [out_dir / f"{i}.jpg" for i in range(1, expected + 1)]
+        if not force and all(p.is_file() for p in slice_paths):
+            src_mtime = src.stat().st_mtime
+            if not any(p.stat().st_mtime < src_mtime for p in slice_paths):
+                continue
         if dry_run:
-            print(f"[dry] {sku_dir.name}: {src.name} -> 切片/1.jpg..15.jpg")
+            print(f"[dry] {sku_dir.name}: {src.name} -> 切片/1.jpg..{expected}.jpg ({expected})")
             continue
-        slice_detail_jpg(src, out_dir, 15)
-        print(f"{sku_dir.name}: 切片 -> {out_dir} (15)")
+        written = slice_detail_jpg(
+            src, out_dir, bounds=bounds if bounds else None, count=expected
+        )
+        print(f"{sku_dir.name}: 切片 -> {out_dir} ({written})")
 
 
 def _project_name(source: Path) -> str:
@@ -882,18 +971,25 @@ def _project_name(source: Path) -> str:
 
 def _find_detail_template(name: str):
     for candidate_name in dict.fromkeys((name, name.removesuffix("项目"))):
-        for ext in (".psd", ".psb"):
-            candidate = PSD_ROOT / "详情页" / f"{candidate_name}详情页(模板){ext}"
-            if candidate.is_file():
-                return candidate
+        if not candidate_name:
+            continue
+        for pattern in ("{}详情页(模板)", "{}详情页模版"):
+            for ext in (".psd", ".psb"):
+                candidate = PSD_ROOT / "详情页" / f"{pattern.format(candidate_name)}{ext}"
+                if candidate.is_file():
+                    return candidate
     return None
+
+
+def _is_junjun_detail_template(template: Path, project: str = "") -> bool:
+    return "君君" in template.stem or "君君" in project
 
 
 def detail(source: Path, skus, dry_run: bool, force: bool,
            font: str = DEFAULT_FONT, project: str = ""):
     global DETAIL_TEMPLATE
+    inferred = _project_name(source)
     if DETAIL_TEMPLATE_OVERRIDE is None:
-        inferred = _project_name(source)
         template = _find_detail_template(project) if project else None
         if template is None:
             template = _find_detail_template(inferred)
@@ -901,7 +997,7 @@ def detail(source: Path, skus, dry_run: bool, force: bool,
             DETAIL_TEMPLATE = template
         else:
             print(f"提示: 未找到项目详情页模板，使用 {DETAIL_TEMPLATE}", flush=True)
-    if DETAIL_TEMPLATE.suffix.lower() == ".psb":
+    if _is_junjun_detail_template(DETAIL_TEMPLATE, project or inferred):
         return detail_junjun(source, skus, dry_run, force, font)
     work_root = WORK_ROOT
     bg_path = None if dry_run else ensure_detail_bg(work_root, force)
@@ -960,20 +1056,26 @@ def detail(source: Path, skus, dry_run: bool, force: bool,
         for warning in info.warnings:
             print(f"{sku_dir.name}: 提示 {warning}", flush=True)
         out = sku_dir / "AI成品" / "确认图" / "详情页" / f"{sku_dir.name}_详情页.jpg"
-        out_psd = out.with_suffix(".psd")
-        if out.is_file() and out_psd.is_file() and not force:
-            continue
-        if dry_run:
-            print(f"[dry] {sku_dir.name}: 首屏={images[0].name} 模特={len(images[1:7])} "
-                  f"白底={len(whites)} 细节={len(details)} 尺码图={len(charts)} "
-                  f"尺码高={chart_height}"
-                  f"{f'(+{extend_delta})' if extend_delta else ''} "
-                  f"文案={'有' if info.copy_text else '无'} 信息行={len(texts) - (1 if info.copy_text else 0)}")
-            continue
-        models = images[1:7]
+        models = images[1:11]
         used_whites = whites[:6]
         used_details = details[:4]
         cuts = detail_cuts(len(used_whites), len(used_details), len(models))
+        crop_height = DETAIL_CANVAS_HEIGHT + extend_delta - sum(b - a for a, b in cuts)
+        suffix = _detail_suffix(crop_height)
+        out_psd = out.with_suffix(suffix)
+        existing_bounds = psd_slices.read_slice_sidecar(out)
+        has_sidecar = bool(existing_bounds and existing_bounds[-1][1] == crop_height)
+        if (out.is_file() and out_psd.is_file() and has_sidecar and not force
+                and not needs_detail_rebuild(sku_dir, out)):
+            continue
+        if dry_run:
+            print(f"[dry] {sku_dir.name}: 首屏={images[0].name} 模特={len(models)} "
+                  f"白底={len(whites)} 细节={len(details)} 尺码图={len(charts)} "
+                  f"尺码高={chart_height}"
+                  f"{f'(+{extend_delta})' if extend_delta else ''} "
+                  f"文案={'有' if info.copy_text else '无'} 信息行={len(texts) - (1 if info.copy_text else 0)} "
+                  f"输出={suffix}")
+            continue
         bg = remove_vertical_ranges(Image.open(bg_path).convert("RGB"), cuts)
         bg = _insert_white_rows(bg, SIZE_CHART_BOTTOM, extend_delta)
         layer_dir = work_root / sku_dir.name / "detail_layers"
@@ -1013,13 +1115,12 @@ def detail(source: Path, skus, dry_run: bool, force: bool,
             add_layer("尺码图", charts[0], chart_rect, "contain")
 
         moves = []
-        for name, y in (("退货流程", 22628), ("洗护指南", 20476),
+        for name, y in (("退货流程", 30813), ("洗护指南", 28661),
                         ("Model", 8135), ("模特展示", 8136),
                         ("矩形 5 拷贝 2", 8135)):
             dy = y - shift_y(y, cuts)
             if dy:
                 moves.append({"name": name, "dy": dy})
-        crop_height = 23832 + extend_delta - sum(b - a for a, b in cuts)
         out.parent.mkdir(parents=True, exist_ok=True)
         tmp = out.with_suffix(".jpg.part")
         bg.save(tmp, format="JPEG", quality=92)
@@ -1030,15 +1131,18 @@ def detail(source: Path, skus, dry_run: bool, force: bool,
             extend={"y": SIZE_CHART_BOTTOM, "dy": extend_delta} if extend_delta else None,
             out_jpg=out,
         )
+        _remove_other_detail_psd(out_psd)
+        _write_detail_sidecar(
+            out, DETAIL_TEMPLATE, crop_height, cuts, SIZE_CHART_BOTTOM, extend_delta
+        )
         print(f"{sku_dir.name}: detail -> {out} + {out_psd.name}")
 
 
 def detail_junjun(source: Path, skus, dry_run: bool, force: bool,
                   font: str = DEFAULT_FONT):
-    """君君 PSB：首屏 + 15 个模特槽、品牌理念文案、颜色/面料、尺码参考、4 个细节槽。"""
+    """君君 PSB：首屏 + 15 个模特槽、品牌理念文案、买家须知；细节/尺码不显示。"""
     work_root = WORK_ROOT
     bg_path = None if dry_run else ensure_detail_bg(work_root, force, hide=JUNJUN_HIDE_ALL)
-    detail_names = ("平铺展示1", "平铺展示2", "平铺展示3", "平铺展示4 ")
     for sku_dir in sorted(source.iterdir()):
         if not sku_dir.is_dir() or (skus and sku_dir.name not in skus):
             continue
@@ -1047,44 +1151,9 @@ def detail_junjun(source: Path, skus, dry_run: bool, force: bool,
             continue
         clothes = sku_dir / "衣服图"
         info = read_detail_info(clothes / "详情页信息.xlsx")
-        details = _images_in(clothes / "上装" / "细节", True, min_long=400) + \
-            _images_in(clothes / "下装" / "细节", True, min_long=400)
-
-        charts = []
-        chart_height = JUNJUN_SIZE_RECT[3]
-        layer_dir = work_root / sku_dir.name / "detail_layers"
-        if info.size_images:
-            if len(info.size_images) == 1:
-                data, ext = info.size_images[0]
-                path = layer_dir / f"尺码图_xlsx.{ext}"
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_bytes(data)
-                charts = [path]
-                with Image.open(io.BytesIO(data)) as im:
-                    chart_height = _size_chart_height(
-                        im.size, slot_width=JUNJUN_SIZE_RECT[2],
-                        min_height=JUNJUN_SIZE_RECT[3],
-                    )
-            else:
-                parts = []
-                for data, _ in info.size_images:
-                    with Image.open(io.BytesIO(data)) as im:
-                        parts.append(im.convert("RGB"))
-                canvas = _stack_size_images(parts)
-                chart_height = _size_chart_height(
-                    canvas.size, slot_width=JUNJUN_SIZE_RECT[2],
-                    min_height=JUNJUN_SIZE_RECT[3],
-                )
-                path = layer_dir / "尺码图_xlsx_combined.jpg"
-                path.parent.mkdir(parents=True, exist_ok=True)
-                canvas.save(path, format="JPEG", quality=95)
-                charts = [path]
-        delta = chart_height - JUNJUN_SIZE_RECT[3]
 
         model_imgs = images[1:15]
         model_used = len(model_imgs)
-        has_info = bool(info.info_text.strip())
-        has_size = bool(charts)
         copy_size = 0
         copy_lines = 0
         if info.copy_text.strip():
@@ -1094,53 +1163,40 @@ def detail_junjun(source: Path, skus, dry_run: bool, force: bool,
 
         cuts = []
         if model_used < 14:
-            cuts.append((JUNJUN_MODEL_TOPS[model_used], JUNJUN_DETAIL_GROUP_TOP))
-        info_top = JUNJUN_INFO_RECT[1]
-        info_bottom = info_top + JUNJUN_INFO_RECT[3]
+            cuts.append((JUNJUN_MODEL_TOPS[model_used], JUNJUN_MODEL_BOTTOM))
         if copy_size:
-            # 产品文案实际只占文字框上半部分；把文案后的空白收到 300px 左右。
-            gap = 40 if (not has_info and not has_size) else 300
+            # 产品文案只占文字框上半部分；把文案后的空白收掉。
             text_bottom = JUNJUN_COPY_TOP + copy_lines * copy_size * 1.8
-            brand_cut_start = round(text_bottom + gap)
-            if brand_cut_start < info_top:
-                cuts.append((brand_cut_start, info_top))
-        if not has_info and not has_size:
-            cuts.append((info_top, JUNJUN_SIZE_BOTTOM))
-        elif not has_info:
-            cuts.append((info_top, info_bottom))
-        elif not has_size:
-            cuts.append((JUNJUN_SIZE_RECT[1], JUNJUN_SIZE_BOTTOM))
+            brand_cut_start = round(text_bottom + 40)
+            if brand_cut_start < JUNJUN_BRAND_BOTTOM:
+                cuts.append((brand_cut_start, JUNJUN_BRAND_BOTTOM))
 
         hide = [f"模特展示{i}" for i in range(model_used + 2, 16)]
-        hide += list(detail_names[len(details[:4]):])
-        if not has_info:
-            hide.append("颜色信息/面料信息")
-        if not has_size:
-            hide.append("尺码参考")
+        hide += ["细节展示", "尺码参考", "颜色信息/面料信息"]
 
-        crop_height = JUNJUN_CANVAS_HEIGHT + delta - sum(b - a for a, b in cuts)
-        suffix = ".psb" if crop_height > 30000 else ".psd"
+        crop_height = JUNJUN_CANVAS_HEIGHT - sum(b - a for a, b in cuts)
+        suffix = _detail_suffix(crop_height)
         out = sku_dir / "AI成品" / "确认图" / "详情页" / f"{sku_dir.name}_详情页.jpg"
         out_psd = out.with_suffix(suffix)
-        other_psd = out.with_suffix(".psd" if suffix == ".psb" else ".psb")
-        if out.is_file() and (out_psd.is_file() or other_psd.is_file()) and not force:
+        existing_bounds = psd_slices.read_slice_sidecar(out)
+        has_sidecar = bool(existing_bounds and existing_bounds[-1][1] == crop_height)
+        if (out.is_file() and out_psd.is_file() and has_sidecar and not force
+                and not needs_detail_rebuild(sku_dir, out)):
             continue
 
         if dry_run:
-            print(f"[dry] {sku_dir.name}: 首屏=1 模特={model_used} 细节={len(details[:4])} "
-                  f"信息图={'有' if has_info else '无'} 尺码图={len(charts)} "
-                  f"尺码高={chart_height}{f'(+{delta})' if delta else ''} "
+            print(f"[dry] {sku_dir.name}: 首屏=1 模特={model_used} "
                   f"砍高={sum(b - a for a, b in cuts)} 输出={suffix}")
             continue
 
         bg = remove_vertical_ranges(Image.open(bg_path).convert("RGB"), cuts)
-        bg = _insert_white_rows(bg, shift_y(JUNJUN_SIZE_BOTTOM, cuts), delta)
+        layer_dir = work_root / sku_dir.name / "detail_layers"
         layer_dir.mkdir(parents=True, exist_ok=True)
         items = []
 
         def add(name: str, group: str, src: Path, rect, mode: str = "contain"):
             x, y, w, h = rect
-            new_rect = (x, shift_y(y, cuts, JUNJUN_SIZE_BOTTOM, delta), w, h)
+            new_rect = (x, shift_y(y, cuts), w, h)
             canvas = _cover_canvas(src, new_rect, trim=True) if mode == "cover" \
                 else _contain_canvas(src, new_rect)
             path = layer_dir / f"{name.strip().replace('/', '_')}.jpg"
@@ -1156,14 +1212,6 @@ def detail_junjun(source: Path, skus, dry_run: bool, force: bool,
         for n, src in enumerate(model_imgs, 2):
             top = JUNJUN_MODEL_TOPS[n - 2]
             add(f"模特展示{n}", "模特展示", src, (0, top, 1500, 2001), "cover")
-        for n, src in enumerate(details[:4], 1):
-            add(detail_names[n - 1], "细节展示", src, JUNJUN_DETAIL_SLOTS[n - 1], "contain")
-        if has_info:
-            info_path = _render_junjun_info(info.info_text, layer_dir / "信息图.jpg")
-            add("颜色信息/面料信息", "颜色信息/面料信息", info_path, JUNJUN_INFO_RECT)
-        if has_size:
-            add("尺码参考", "尺码参考", charts[0],
-                (JUNJUN_SIZE_RECT[0], JUNJUN_SIZE_RECT[1], JUNJUN_SIZE_RECT[2], chart_height))
 
         texts = []
         if copy_size:
@@ -1173,9 +1221,8 @@ def detail_junjun(source: Path, skus, dry_run: bool, force: bool,
             })
 
         moves = []
-        for name, y in (("MODEL SHOW / 模特展示", 5687),
-                        ("DETAIL / 细节展示", JUNJUN_DETAIL_GROUP_TOP),
-                        ("买家须知", 36316)):
+        for name, y in (("MODEL SHOW / 模特展示", JUNJUN_MODEL_LABEL_TOP),
+                        ("买家须知", JUNJUN_BUYER_TOP)):
             dy = y - shift_y(y, cuts)
             if dy:
                 moves.append({"name": name, "dy": dy})
@@ -1187,10 +1234,11 @@ def detail_junjun(source: Path, skus, dry_run: bool, force: bool,
         run_detail_layers(
             work_root / sku_dir.name, out_psd, items, moves, crop_height,
             texts=texts,
-            extend={"y": JUNJUN_SIZE_BOTTOM, "dy": delta} if delta else None,
             hide=hide,
             out_jpg=out,
         )
+        _remove_other_detail_psd(out_psd)
+        _write_detail_sidecar(out, DETAIL_TEMPLATE, crop_height, cuts)
         print(f"{sku_dir.name}: detail -> {out} + {out_psd.name}")
 
 
@@ -1201,7 +1249,7 @@ def main() -> int:
     parser.add_argument("--config", default="", help="换衣/去水印阶段需要；详情页/比例阶段不需要")
     parser.add_argument("--skus", default="all")
     parser.add_argument("--stage",
-                        choices=("watermark-audit", "second", "ratios", "detail", "slice", "all"),
+                        choices=("watermark-audit", "second", "ratios", "detail", "slice", "finish", "all"),
                         default="all")
     parser.add_argument("--include-review", action="store_true",
                         help="水印审计也检查 AI成品/人工审核/")
@@ -1248,6 +1296,14 @@ def main() -> int:
         detail(source, skus, args.dry_run, args.force, args.font, args.project)
     if args.stage in ("slice", "all"):
         slice_all(source, skus, args.dry_run, args.force)
+    if args.stage == "finish":
+        print("[finish] ratios", flush=True)
+        ratios(source, skus, args.dry_run, args.force)
+        print("[finish] detail", flush=True)
+        detail(source, skus, args.dry_run, args.force, args.font, args.project)
+        print("[finish] slices", flush=True)
+        slice_all(source, skus, args.dry_run, args.force)
+        print("[finish] done", flush=True)
     return 0
 
 

@@ -63,6 +63,39 @@ class StateMachineTest(unittest.TestCase):
             finally:
                 conn.close()
 
+    def test_recover_inflight_commits_unknown_billing(self):
+        with tempfile.TemporaryDirectory() as td:
+            cfg = make_cfg(Path(td))
+            db.init_db(cfg)
+            conn = db.connect(cfg)
+            row = db.insert_task(
+                conn, task_key="k2", project="p", sku="s",
+                model_path="/x/m.png", model_hash="m",
+                face_path=None, face_hash=None,
+                clothing_paths=["/x/c.png"], clothing_hashes=["c"],
+                task_type="上装", clothing_roles=[],
+            )
+            conn.commit()
+            transition(conn, row["id"], PENDING, PROMPT_RUNNING, row["version"])
+            transition(conn, row["id"], PROMPT_RUNNING, GENERATE_RUNNING, 1)
+            conn.execute(
+                "INSERT INTO api_calls(task_id,stage,attempt,model,endpoint,state,created_at) "
+                "VALUES(?,'generate',0,'m','/x','sent','2026-01-01T00:00:00+00:00')",
+                (row["id"],),
+            )
+            conn.commit()
+            from app.pipeline import recover_inflight
+            recover_inflight(conn, cfg)
+            conn.close()
+            conn = db.connect(cfg)
+            try:
+                task = conn.execute("SELECT * FROM tasks WHERE id=?", (row["id"],)).fetchone()
+                call = conn.execute("SELECT * FROM api_calls WHERE task_id=?", (row["id"],)).fetchone()
+                self.assertEqual(task["status"], "UNKNOWN_BILLING")
+                self.assertEqual(call["state"], "unknown")
+            finally:
+                conn.close()
+
 
 if __name__ == "__main__":
     unittest.main()

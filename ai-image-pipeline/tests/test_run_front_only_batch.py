@@ -88,6 +88,28 @@ class DeferBatchTest(unittest.TestCase):
             self.cfg, pcfg, self.tid, self.out, False, False, (), False,
         )
 
+    def test_swap_adds_background_block_for_face_positions(self):
+        for face_first, model_fig in ((False, "图1"), (True, "图2")):
+            captured = {}
+
+            def fake_body(cfg, model, text, paths, **kwargs):
+                captured["text"] = text
+                captured["paths"] = paths
+                return {"model": model, "messages": []}
+
+            result = api88.ApiResult(state="succeeded", image=b"img", ext="png")
+            out_path = self.base / f"swap_{face_first}.png"
+            with patch.object(batch, "build_chat_body", side_effect=fake_body), \
+                 patch.object(batch.api88, "paid_chat", return_value=result):
+                out, call = batch._swap(
+                    None, self.cfg, {"id": 1}, str(self.model), self.face,
+                    out_path, "SHORT", "test_swap", face_first=face_first,
+                )
+            self.assertIsNotNone(out)
+            self.assertEqual(call.state, "succeeded")
+            self.assertIn("# 背景保持（换脸阶段）", captured["text"])
+            self.assertIn(f"{model_fig} 是原始底图", captured["text"])
+
     @patch.object(batch, "run_variant_generate")
     @patch.object(batch, "run_pilot_qc")
     @patch.object(batch, "_swap")

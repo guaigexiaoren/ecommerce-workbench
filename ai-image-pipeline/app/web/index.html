@@ -8,12 +8,21 @@
 </head>
 <body>
   <header class="topbar">
-    <h1>AI换图审核台 · 货号</h1>
+    <h1 id="page-title">AI换图审核台 · 货号</h1>
     <div id="overview" class="overview">加载中…</div>
   </header>
   <main id="app" class="app">加载中…</main>
   <div id="modal" class="modal hidden" onclick="closeModal(event)">
     <img id="modal-img" alt="">
+  </div>
+  <div id="scan-modal" class="modal hidden" onclick="closeScanModal(event)">
+    <div class="modal-panel" onclick="event.stopPropagation()">
+      <div class="modal-head">
+        <h3>扫描 NAS 新任务</h3>
+        <button onclick="closeScanModal()">关闭</button>
+      </div>
+      <div id="scan-body" class="scan-body">加载中…</div>
+    </div>
   </div>
   <script src="/app.js"></script>
 </body>

@@ -28,14 +28,16 @@ from .config import Config, load_config
 from .confirm_publish import copy_final_to_confirm, resolve_task_final, restore_confirm
 from .deliver import deliver_tasks, deliver_task
 from .models import (
-    ABANDONED, DONE, NEEDS_REVIEW, REDO_QUEUED, UNKNOWN_BILLING,
+    ABANDONED, DONE, NEEDS_REVIEW,
     transition,
 )
 from .pipeline import Pipeline, publish, recover_inflight, scanner_loop
 from .project import cmd_project
-from .prompts import append_feedback
 from .review import make_server, STATUS_LABELS
-from .scanner import preflight_once, scan_once
+from .task_actions import (
+    ActionError, apply_redo_decision, ensure_not_confirmed_locked,
+)
+from .scanner import ScanScope, preflight_once, scan_once, scope_from_options
 from .util import cleanup_cache, image_backend, now_iso
 
 
@@ -250,7 +252,14 @@ def _lan_ip() -> str:
 def cmd_serve(cfg: Config, projects: list[str] | None = None,
               skus: list[str] | None = None,
               task_ids: list[int] | None = None,
-              dates: list[str] | None = None) -> int:
+              dates: list[str] | None = None,
+              scan_scope: ScanScope | None = None) -> int:
+    if scan_scope is None and projects:
+        scan_scope = ScanScope(
+            tuple(projects),
+            tuple(dates or ()),
+            tuple(skus or ()),
+        )
     removed = cleanup_cache(cfg.cache_dir)
     if removed:
         print(f"清理旧缓存 {removed} 个")
@@ -263,11 +272,15 @@ def cmd_serve(cfg: Config, projects: list[str] | None = None,
         conn.close()
 
     stop = threading.Event()
-    scanner = threading.Thread(
-        target=scanner_loop, args=(cfg, stop, projects, skus, dates),
-        daemon=True, name="scanner",
-    )
-    scanner.start()
+    scanner = None
+    if task_ids:
+        print("按任务 ID 运行，跳过扫描")
+    else:
+        scanner = threading.Thread(
+            target=scanner_loop, args=(cfg, stop, projects, skus, dates),
+            daemon=True, name="scanner",
+        )
+        scanner.start()
 
     workers = []
     for i in range(cfg.concurrency):
@@ -278,7 +291,9 @@ def cmd_serve(cfg: Config, projects: list[str] | None = None,
         worker.start()
         workers.append(worker)
 
-    server = make_server(cfg)
+    server = make_server(
+        cfg, scan_scope=scan_scope, scan_enabled=not bool(task_ids),
+    )
     server_thread = threading.Thread(target=server.serve_forever, daemon=True, name="review")
     server_thread.start()
 
@@ -308,11 +323,12 @@ def cmd_serve(cfg: Config, projects: list[str] | None = None,
         server.server_close()
         for worker in workers:
             worker.join(timeout=3)
-        scanner.join(timeout=3)
+        if scanner is not None:
+            scanner.join(timeout=3)
     return 0
 
 
-def cmd_review_only(cfg: Config) -> int:
+def cmd_review_only(cfg: Config, scan_scope: ScanScope | None = None) -> int:
     """启动审核台 + 本地 Worker（处理已排队/重做任务），不跑扫描。"""
     db.init_db(cfg)
     stage_jobs.reap_stale_jobs(cfg)
@@ -324,16 +340,22 @@ def cmd_review_only(cfg: Config) -> int:
 
     stop = threading.Event()
     workers = []
-    for i in range(max(1, cfg.concurrency)):
-        worker = threading.Thread(
-            target=Pipeline(cfg, stop).worker_loop,
-            daemon=True,
-            name=f"review-worker-{i + 1}",
-        )
-        worker.start()
-        workers.append(worker)
+    worker_projects = list(scan_scope.projects) if scan_scope is not None else None
+    if worker_projects is None or worker_projects:
+        for i in range(max(1, cfg.concurrency)):
+            worker = threading.Thread(
+                target=Pipeline(
+                    cfg, stop, projects=worker_projects,
+                ).worker_loop,
+                daemon=True,
+                name=f"review-worker-{i + 1}",
+            )
+            worker.start()
+            workers.append(worker)
+    else:
+        print("项目扫描范围为 0 个，不启动 Worker", flush=True)
 
-    server = make_server(cfg)
+    server = make_server(cfg, scan_scope=scan_scope)
     ip = _lan_ip()
     print(f"审核台: http://{ip}:{cfg.review_port}/?token={cfg.review_token}")
     print(f"本机:   http://127.0.0.1:{cfg.review_port}/?token={cfg.review_token}")
@@ -436,25 +458,19 @@ def cmd_task(cfg: Config, args) -> int:
             return 0
 
         if args.action == "retry":
-            if task["status"] not in (NEEDS_REVIEW, UNKNOWN_BILLING):
-                print(f"当前状态 {task['status']} 不能重做")
-                return 1
-            fields = dict(
-                attempt=0, resume_stage=args.from_stage, review_note=args.note,
-                published_path=None, last_error=None, next_run_at=now_iso(),
-            )
-            if args.from_stage == "prompt":
-                fields["prompt_json"] = None
-            elif args.note and task["prompt_json"]:
-                prompts = json.loads(task["prompt_json"])
-                qc = json.loads(task["qc_json"]) if task["qc_json"] else None
-                fields["prompt_json"] = json.dumps(
-                    append_feedback(prompts, qc, note=args.note, stage="one_shot"),
-                    ensure_ascii=False,
+            action = "redo_with_note" if (args.note and str(args.note).strip()) else "redo"
+            try:
+                apply_redo_decision(
+                    conn, task, action=action, note=args.note,
+                    from_stage=args.from_stage, actor="cli",
                 )
-            ok = transition(
-                conn, task["id"], task["status"], REDO_QUEUED, task["version"], **fields
-            )
+            except ActionError as exc:
+                conn.rollback()
+                print(exc.message)
+                return 1
+            conn.commit()
+            print("OK")
+            return 0
         elif args.action == "approve":
             if task["status"] != NEEDS_REVIEW:
                 print(f"当前状态 {task['status']} 不能通过")
@@ -483,6 +499,11 @@ def cmd_task(cfg: Config, args) -> int:
                     (task["id"], "approve", args.note, "cli", task["status"], DONE, now_iso()),
                 )
         elif args.action == "abandon":
+            try:
+                ensure_not_confirmed_locked(task, "放弃")
+            except ActionError as exc:
+                print(exc.message)
+                return 1
             ok = transition(
                 conn, task["id"], task["status"], ABANDONED, task["version"],
                 next_run_at=None,
@@ -590,14 +611,23 @@ def main(argv=None) -> int:
                 print(f"配置不存在: {exc}")
                 return 2
             setup_logging(cfg, args.verbose)
+            scan_scope = scope_from_options(project.options)
             if args.action == "review":
-                return cmd_review_only(cfg)
+                return cmd_review_only(cfg, scan_scope=scan_scope)
             if args.action == "preflight":
                 return cmd_preflight(
                     cfg,
                     project.options.get("scan_projects"),
                     project.options.get("scan_skus"),
                     project.options.get("scan_dates"),
+                )
+            if scan_scope:
+                return cmd_serve(
+                    cfg,
+                    projects=list(scan_scope.projects),
+                    skus=list(scan_scope.skus) or None,
+                    dates=list(scan_scope.dates) or None,
+                    scan_scope=scan_scope,
                 )
             return cmd_serve(cfg)
         setup_logging(None, args.verbose)

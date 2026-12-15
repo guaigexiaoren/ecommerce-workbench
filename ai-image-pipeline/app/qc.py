@@ -120,7 +120,7 @@ def _qc_reference_items(cfg: Config, task, include_faces: bool = True) -> list[t
     detail_items = balance_details(details, cfg.max_qc_detail_images, [TOP, BOTTOM])
     faces = task_faces(task)[: cfg.max_qc_face_images]
     items: list[tuple[str, str, str]] = [
-        (task["model_path"], "model", "模特原图（姿势/构图/背景/光线基准）")
+        (task["model_path"], "model", "模特原图（姿势/构图/背景风格参考/光线基准）")
     ]
     for r in overall:
         items.append((r["path"], "overall", role_label(r)))

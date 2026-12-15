@@ -41,6 +41,7 @@ body {
 .toolbar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 14px; }
 .toolbar .spacer { flex: 1; }
 .toolbar .sep { width: 1px; height: 22px; background: var(--line); }
+.toolbar .project-tag { font-size: 13px; color: var(--muted); }
 .toolbar select, .toolbar input[type=date] {
   border: 1px solid var(--line); border-radius: 8px; padding: 6px 9px;
   background: var(--card); color: var(--text); font: inherit;
@@ -134,6 +135,21 @@ figcaption { font-size: 12px; color: var(--muted); margin-top: 4px; word-break: 
 
 .modal { position: fixed; inset: 0; z-index: 50; background: rgba(0,0,0,.82); display: flex; align-items: center; justify-content: center; }
 .modal img { max-width: 94vw; max-height: 94vh; }
+.modal-panel {
+  width: min(920px, 94vw); max-height: 88vh; overflow: auto;
+  background: var(--card); color: var(--text); border-radius: 14px;
+  padding: 18px 20px; box-shadow: 0 20px 60px rgba(0,0,0,.35);
+}
+.modal-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+.modal-head h3 { margin: 0; font-size: 17px; }
+.scan-meta { color: var(--muted); font-size: 13px; margin-bottom: 10px; }
+.scan-body .table-wrap { margin: 10px 0; }
+.scan-table { width: 100%; font-size: 13px; }
+.scan-table th, .scan-table td { padding: 8px 10px; }
+.scan-table input[type=checkbox] { width: 16px; height: 16px; cursor: pointer; }
+.scan-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-top: 14px; }
+.scan-actions .scan-estimate { color: var(--muted); font-size: 13px; }
+.scan-warning { margin: 12px 0 0; }
 .hidden { display: none !important; }
 
 pre { background: #0f172a; color: #dbeafe; padding: 12px; border-radius: 8px; overflow: auto; max-height: 320px; font-size: 12px; }
@@ -162,9 +178,33 @@ summary { cursor: pointer; color: var(--blue); }
 .badge.RUNNING { background: #e0f2fe; color: #0369a1; }
 
 .usable-card { margin: 16px 0; }
+.usable-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 10px; }
+.usable-head h3 { margin: 0; }
+.usable-actions { display: flex; gap: 8px; align-items: center; }
+.nas-path { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px 10px; margin-bottom: 12px; background: #f8fafc; border: 1px solid var(--line); border-radius: 8px; font-size: 12px; }
+.nas-path code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--text); word-break: break-all; user-select: all; }
 .usable-gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 14px; }
 .usable-gallery figure { width: auto; }
 .usable-gallery figure img { width: 100%; height: 360px; object-fit: contain; }
+.order-hint { margin: 0 0 10px; }
+.order-item { position: relative; border: 1px solid transparent; border-radius: 8px; padding: 4px; }
+.order-item .order-num {
+  position: absolute; top: 10px; left: 10px; z-index: 1;
+  min-width: 24px; height: 24px; padding: 0 6px; border-radius: 999px;
+  background: rgba(17,24,39,.82); color: #fff; font-size: 12px;
+  display: flex; align-items: center; justify-content: center;
+}
+.order-item.draggable { cursor: grab; border-color: #c7d2fe; }
+.order-item.draggable:active { cursor: grabbing; }
+.order-item.dragging { opacity: .45; }
+.finish-status {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  margin-top: 12px; padding: 9px 12px; border-radius: 8px; font-size: 13px;
+}
+.finish-status.running { background: #e0f2fe; color: #0369a1; border: 1px solid #bae6fd; }
+.finish-status.success { background: #dcfce7; color: var(--green); border: 1px solid #bbf7d0; }
+.finish-status.error { background: #fef2f2; color: var(--red); border: 1px solid #fecaca; }
+.finish-status.info { background: #f8fafc; color: var(--muted); border: 1px solid var(--line); }
 
 .post-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin: 16px 0; }
 @media (max-width: 1000px) { .post-grid { grid-template-columns: 1fr; } }

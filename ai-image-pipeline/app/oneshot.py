@@ -2,9 +2,77 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 from .roles import BOTTOM, SET, TOP, balance_details
+
+BACKGROUND_MARKER = "# 背景生成（相似但有自然差异）"
+OLD_BACKGROUND_MARKER = "# 背景复刻（1:1）"
+BACKGROUND_PRESERVE_MARKER = "# 背景保持（换脸阶段）"
+
+
+def background_generation_block(model_index: int = 1, description: str = "") -> str:
+    desc = str(description or "").strip()
+    if not desc:
+        desc = (
+            f"参考图{model_index} 的背景：保持同类场景、整体色调、光线方向和氛围，"
+            "允许陈设、小道具和构图细节自然变化。"
+        )
+    return f"""{BACKGROUND_MARKER}
+- 图{model_index} 是模特原图，提供背景风格参考；不要逐像素照搬图{model_index} 的背景，按下面的背景描述重新生成一个同场景风格的背景，整体看起来像同一场地或同系列的另一张照片。
+- 背景描述：{desc}
+- 必须保持：场景类型、整体色调、光源方向/色温和空间氛围一致；人物与背景的边缘、遮挡关系和接触阴影自然。
+- 允许变化：小道具、陈设细节、材质纹理和构图可有自然微调，不必与原图完全相同。
+- 禁止：把背景换成完全不同的场景；照搬图{model_index} 的人物、旧衣服、水印或背景文字；新增或复制人物；明显拼图/贴图感。
+"""
+
+
+def background_preserve_block(model_index: int = 1) -> str:
+    return f"""{BACKGROUND_PRESERVE_MARKER}
+- 本步骤只处理人脸，图{model_index} 是原始底图，背景、场景、光线、构图和裁切保持不变。
+- 不要重绘背景、增删背景元素或改变背景虚化；最终背景由后续换衣/背景生成步骤处理。
+"""
+
+
+def background_model_index(plan) -> int:
+    for pos, item in enumerate(plan or [], 1):
+        if isinstance(item, dict) and item.get("kind") == "model":
+            try:
+                return int(item.get("index") or pos)
+            except (TypeError, ValueError):
+                return pos
+    return 1
+
+
+def _insert_prompt_block(prompt: str, block: str) -> str:
+    req = prompt.find("\n# 要求")
+    if req >= 0:
+        return prompt[:req].rstrip() + "\n\n" + block + "\n" + prompt[req:].lstrip("\n")
+    return prompt.rstrip() + "\n\n" + block
+
+
+def ensure_background_generation_prompt(prompt: str, plan=None,
+                                        model_index: int | None = None,
+                                        description: str = "") -> str:
+    prompt = str(prompt or "")
+    if not prompt.strip() or BACKGROUND_MARKER in prompt:
+        return prompt
+    prompt = re.sub(
+        r"\n*" + re.escape(OLD_BACKGROUND_MARKER) + r"\n.*?(?=\n# |\Z)",
+        "", prompt, flags=re.S,
+    ).rstrip()
+    idx = int(model_index) if model_index else background_model_index(plan)
+    return _insert_prompt_block(
+        prompt, background_generation_block(idx, description)
+    )
+
+
+def ensure_background_preserve_prompt(prompt: str, model_index: int = 1) -> str:
+    prompt = str(prompt or "")
+    if not prompt.strip() or BACKGROUND_PRESERVE_MARKER in prompt:
+        return prompt
+    return _insert_prompt_block(prompt, background_preserve_block(model_index))
 
 
 def _json(value, default):
@@ -114,7 +182,7 @@ def build_reference_plan(cfg, task, generation_face: str | None = None,
         {
             "path": Path(task["model_path"]).as_posix(), "kind": "model",
             "part": "", "role": "",
-            "label": "底图（姿势、构图、背景、下装、鞋、包、手持物品基准）",
+            "label": "底图 + 背景风格参考（姿势、构图、背景文字描述参考、下装、鞋、包、手持物品基准）",
         },
     ]
     if not skip_face:
@@ -185,6 +253,7 @@ def _length_line(hint: dict | None) -> str:
 
 def build_face_first_prompt(
     cfg, task, plan: list[dict], analysis: dict, face_view: str | None = None,
+    background_description: str = "",
 ) -> str:
     """图1=人脸、图2=底图、图3+=服装的一次性提示词。"""
     if len(plan) < 3 or plan[0].get("kind") != "face" or plan[1].get("kind") != "model":
@@ -214,7 +283,7 @@ def build_face_first_prompt(
         replace_line = "只替换图2 人物的下装；上装、鞋、包、配饰、手持物品保持图2 原样。"
     else:
         replace_line = "替换图2 人物的上装和下装；鞋、包、配饰、手持物品保持图2 原样。"
-    return f"""{base}
+    return ensure_background_generation_prompt(f"""{base}
 
 # 参考图编号
 {table}
@@ -242,13 +311,14 @@ def build_face_first_prompt(
 3. 姿势、场景、光线、角度、构图、裁切参考图2。
 4. 不得新增包、帽子、首饰、腰带；禁止多手多腿、重复衣物、悬浮布料。
 5. 超写实电商摄影，85mm f/1.8，自然光影，高清材质细节；禁止文字、水印、边框、拼图。
-"""
+""", plan, description=background_description)
 
 
 def build_one_shot_prompt(task, plan: list[dict], analysis: dict,
                           face_view: str | None = None,
                           skip_face: bool = False,
-                          glasses: str = "") -> str:
+                          glasses: str = "",
+                          background_description: str = "") -> str:
     if len(plan) < 2:
         return ""
     task_type = task["task_type"] or ""
@@ -336,7 +406,7 @@ def build_one_shot_prompt(task, plan: list[dict], analysis: dict,
             no_top_len = top_len or "以上装整体图比例为准，不自行改短/加长"
             no_bottom_len = bottom_len or "以下装整体图比例为准，不自行改短/加长"
 
-        return f"""# 任务
+        return ensure_background_generation_prompt(f"""# 任务
 {no_face_task}
 只输出一张写实电商服装图，保留图1原有构图，不要拼图或多张。
 
@@ -369,9 +439,9 @@ def build_one_shot_prompt(task, plan: list[dict], analysis: dict,
 3. 姿势、场景、光线、角度、构图、裁切参考图1。
 4. 不得新增包、帽子、首饰、腰带；禁止多手多腿、重复衣物、悬浮布料。
 5. 超写实电商摄影，85mm f/1.8，自然光影，高清材质细节；禁止文字、水印、边框、拼图。
-"""
+""", plan, description=background_description)
 
-    return f"""# 任务
+    return ensure_background_generation_prompt(f"""# 任务
 {task_line}
 把图2 的人脸身份换到图1 人物脸上，只输出一张写实电商全身照，不要拼图或多张。
 
@@ -407,4 +477,4 @@ def build_one_shot_prompt(task, plan: list[dict], analysis: dict,
 5. 表情力度可参考图1，但脸必须是图2 的人；不美颜、不改年龄性别、不改姿势和背景。
 6. 超写实手持拍摄，85mm f/1.8，皮肤毛孔/小痣/肤色变化，眼睛多层捕光，单根头发，唇纹，胶片颗粒，面部高清晰对焦。
 7. 禁止文字、水印、边框、拼图；禁止多手多腿、重复衣物、悬浮布料；禁止新增包、帽子、首饰、腰带。
-"""
+""", plan, description=background_description)

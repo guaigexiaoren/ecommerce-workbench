@@ -10,7 +10,7 @@ from pathlib import Path
 from . import db
 from .config import Config
 from .review_sheet import build_sheet
-from .util import atomic_write, now_iso
+from .util import atomic_write, is_image, now_iso
 
 log = logging.getLogger(__name__)
 
@@ -163,18 +163,26 @@ def _can_remove(path: Path, base_meta: Path, task) -> bool:
     return True
 
 
+def _named_images(directory: Path, stems: set[str]) -> list[Path]:
+    if not directory.is_dir():
+        return []
+    try:
+        entries = list(directory.iterdir())
+    except OSError:
+        return []
+    return [
+        path for path in entries
+        if path.is_file() and is_image(path.name) and path.stem in stems
+    ]
+
+
 def _cleanup_other(cfg: Config, task, keep_success: bool) -> None:
     name = stem(task)
-    ext = Path(task["final_path"]).suffix
     key = task["task_key"][:6]
     base_meta = _meta_dir(cfg, task) / f"{name}.json"
     other = _review_dir(task) if keep_success else _success_dir(task)
-    for path in (
-        other / f"{name}_AI{ext}",
-        other / f"{name}_AI_{key}{ext}",
-        other / f"{name}_对比.jpg",
-        other / f"{name}_对比_{key}.jpg",
-    ):
+    stems = {f"{name}_AI", f"{name}_AI_{key}", f"{name}_对比", f"{name}_对比_{key}"}
+    for path in _named_images(other, stems):
         if _can_remove(path, base_meta, task):
             _backup_remove(cfg, task, path)
 
@@ -182,15 +190,20 @@ def _cleanup_other(cfg: Config, task, keep_success: bool) -> None:
 def _cleanup_legacy(cfg: Config, task) -> None:
     """备份并移除旧布局：AI成品 根目录的 _AI 和 人工审核/审核_*.png。"""
     name = stem(task)
-    ext = Path(task["final_path"]).suffix
+    key = task["task_key"][:6]
     root = _ai_root(task)
     review = _review_dir(task)
     base_meta = _meta_dir(cfg, task) / f"{name}.json"
-    paths = list(root.glob(f"{name}_AI*{ext}"))
-    paths += list(review.glob(f"审核_{name}_*.png"))
+    paths = [
+        p for p in root.glob(f"{name}_AI*")
+        if p.is_file() and is_image(p.name)
+    ] if root.is_dir() else []
+    paths += [
+        p for p in review.glob(f"审核_{name}_*")
+        if p.is_file() and is_image(p.name)
+    ] if review.is_dir() else []
     if _pass_like(task):
-        paths.append(review / f"{name}_AI{ext}")
-        paths += list(review.glob(f"{name}_AI_{task['task_key'][:6]}{ext}"))
+        paths += _named_images(review, {f"{name}_AI", f"{name}_AI_{key}"})
     for path in dict.fromkeys(paths):
         if _can_remove(path, base_meta, task):
             _backup_remove(cfg, task, path)

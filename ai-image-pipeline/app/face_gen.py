@@ -384,11 +384,11 @@ def build_variant_plan(
     plan[1]["label"] = f"目标人脸（{face_kind}；{view or '对应角度'}；身份基准）"
     if base_path:
         plan[0]["path"] = str(base_path)
-        plan[0]["label"] = base_label or "底图（已完成换脸；脸必须保持不变）"
+        plan[0]["label"] = base_label or "底图（已完成换脸；脸必须保持不变；背景风格参考）"
     if face_first:
         plan[0], plan[1] = plan[1], plan[0]
         plan[0]["label"] = f"目标人脸（{face_kind}；{view or '对应角度'}；身份基准，最高优先级）"
-        plan[1]["label"] = base_label or "底图（姿势、衣服、背景、构图基准）"
+        plan[1]["label"] = base_label or "底图 + 背景风格参考（姿势、衣服、背景描述参考、构图基准）"
         for idx, item in enumerate(plan, start=1):
             item["index"] = idx
     return plan
@@ -402,7 +402,7 @@ def build_defer_b_plan(
     plan = build_variant_plan(
         base_plan, face_path, view, base_path=model_path,
         synthetic=synthetic, face_first=face_first,
-        base_label="模特原图（姿势/衣服/背景基准）",
+        base_label="模特原图（姿势/衣服/背景风格参考基准）",
     )
     if face_first:
         plan = plan[:max_refs]
@@ -413,9 +413,14 @@ def run_variant_generate(
     conn, cfg: Config, task, prompt: str, plan: list[dict],
     out_path: str | Path, stage: str, attempt: int = 0,
     preserve_face: bool = False, aspect_path: str | None = None,
+    background_description: str = "",
 ) -> tuple[Path | None, api88.ApiResult]:
     if not prompt or not plan:
         return None, api88.ApiResult(state="failed_known", error="缺少提示词或参考图计划")
+    from .oneshot import ensure_background_generation_prompt
+    prompt = ensure_background_generation_prompt(
+        prompt, plan, description=background_description
+    )
     if preserve_face:
         prompt = (
             f"{prompt}\n\n注意：底图里的人物已经是目标人脸；换衣服时保持底图的脸、"

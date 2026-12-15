@@ -131,6 +131,7 @@ def prepare_one(
             face_view=None if skip_face else "正面",
             skip_face=skip_face,
             glasses=sel.get("glasses", ""),
+            background_description=sel.get("background_description", ""),
         )
         if call is not None and call.state == "unknown":
             result.update(status="failed", error="服装分析 unknown，不重发")

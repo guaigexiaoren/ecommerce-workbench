@@ -2,6 +2,7 @@
   "root": "/Volumes/AI作图/内部项目/AI 项目",
   "layout": "project_date",
   "fixed_library": "/Volumes/AI作图/内部项目/AI 项目/固定资料库",
+  "nas_unc_root": "\\\\10.6.6.6\\ai作图\\内部项目\\AI 项目",
   "face_name": "君君",
   "run_dir": "run/projects/junjun",
   "image_model": "gemini-3-pro-image",

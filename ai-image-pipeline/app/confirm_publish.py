@@ -46,6 +46,42 @@ def resolve_task_final(cfg: Config, task) -> Path | None:
     return None
 
 
+def resolve_task_nas_final(task) -> Path | None:
+    """审核台展示用：只找 NAS 成品目录里的当前成品，不回退本机 run 产物。"""
+    stem = _stem(task)
+    candidates = []
+    priorities = {CONFIRM_DIR: 2, "成功对比图": 1, "人工审核": 1}
+    for name in (CONFIRM_DIR, "成功对比图", "人工审核"):
+        directory = _ai_dir(task) / name
+        if not directory.is_dir():
+            continue
+        for path in directory.glob(f"{stem}_AI*"):
+            if not path.is_file() or not is_image(path) or "_对比" in path.name:
+                continue
+            try:
+                mtime = path.stat().st_mtime_ns
+            except OSError:
+                continue
+            candidates.append((priorities[name], mtime, path))
+    if not candidates:
+        return None
+    return max(candidates, key=lambda item: (item[0], item[1]))[2]
+
+
+def nas_unc_path(cfg: Config, local_path: str | Path) -> str:
+    """把 cfg.root 下的本地挂载路径转换成 Windows UNC 路径。"""
+    base = str(getattr(cfg, "nas_unc_root", "") or "").strip().rstrip("\\/")
+    if not base:
+        return ""
+    try:
+        rel = Path(local_path).resolve().relative_to(Path(cfg.root).resolve())
+    except (OSError, ValueError):
+        return ""
+    if not rel.parts:
+        return base
+    return base + "\\" + "\\".join(rel.parts)
+
+
 def _target_path(task, final: Path) -> Path:
     suffix = final.suffix.lower()
     if suffix not in (".jpg", ".jpeg", ".png"):

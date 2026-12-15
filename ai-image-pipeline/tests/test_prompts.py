@@ -39,10 +39,18 @@ class PromptsTest(unittest.TestCase):
 
             with patch("app.prompts.prepare_image", return_value=(b"x", "image/png")), \
                     patch("app.prompts.api88.paid_chat", side_effect=fake):
-                payload, result = generate_prompts(None, cfg, task)
+                payload, result = generate_prompts(
+                    None, cfg, task,
+                    background_description="米色墙面、木地板、左侧窗光",
+                )
 
             self.assertEqual(result.state, "succeeded")
             self.assertIn("短款外套", payload["one_shot_prompt"])
+            self.assertIn("# 背景生成（相似但有自然差异）", payload["one_shot_prompt"])
+            self.assertIn("米色墙面、木地板、左侧窗光", payload["one_shot_prompt"])
+            self.assertEqual(
+                payload["background_description"], "米色墙面、木地板、左侧窗光"
+            )
             self.assertEqual(payload["garment_keywords"]["top"]["category"], "短款外套")
             self.assertTrue(payload["reference_plan"])
             content = captured["body"]["messages"][0]["content"]
@@ -63,6 +71,20 @@ class PromptsTest(unittest.TestCase):
         # 再追加不会无限叠加旧 marker
         again = append_feedback(updated, qc)
         self.assertEqual(again["one_shot_prompt"].count("上一版被质检拒绝"), 1)
+
+    def test_append_feedback_emphasizes_background_failure(self):
+        qc = {
+            "items": {
+                "background": {
+                    "verdict": "fail", "severity": 3,
+                    "reason": "背景被换成另一条街", "evidence": "",
+                },
+            },
+            "retry_advice": "",
+        }
+        updated = append_feedback({"one_shot_prompt": "BASE"}, qc)
+        self.assertIn("背景请按背景描述重新生成同场景风格", updated["one_shot_prompt"])
+        self.assertIn("背景被换成另一条街", updated["one_shot_prompt"])
 
 
 if __name__ == "__main__":

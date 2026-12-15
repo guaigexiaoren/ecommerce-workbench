@@ -5,7 +5,10 @@ from pathlib import Path
 
 from helpers import make_cfg
 
-from app.oneshot import build_one_shot_prompt, build_reference_plan
+from app.oneshot import (
+    background_generation_block, build_one_shot_prompt, build_reference_plan,
+    ensure_background_generation_prompt,
+)
 from app.roles import BOTTOM, SET, TOP
 
 
@@ -92,6 +95,9 @@ class OneShotTest(unittest.TestCase):
             self.assertIn("图1 = 底图", prompt)
             self.assertIn("图2 = 目标人脸", prompt)
             self.assertIn("图3 = 上装正面整体图", prompt)
+            self.assertIn("背景风格参考", plan[0]["label"])
+            self.assertIn("# 背景生成（相似但有自然差异）", prompt)
+            self.assertIn("图1 是模特原图", prompt)
 
     def test_prompt_keeps_sunglasses(self):
         with tempfile.TemporaryDirectory() as td:
@@ -114,10 +120,42 @@ class OneShotTest(unittest.TestCase):
             self.assertEqual([x for x in plan if x["kind"] == "face"], [])
             self.assertEqual(plan[1]["kind"], "overall")
             self.assertEqual(plan[1]["label"], "上装正面整体图")
-            prompt = build_one_shot_prompt(task, plan, {"garment_keywords": {}, "length_hint": {}}, skip_face=True)
+            prompt = build_one_shot_prompt(
+                task, plan, {"garment_keywords": {}, "length_hint": {}},
+                skip_face=True, background_description="浅色墙面和木地板",
+            )
             self.assertIn("本次不需要换脸", prompt)
             self.assertIn("图2 = 上装正面整体图", prompt)
             self.assertNotIn("目标人脸", prompt)
+            self.assertIn("# 背景生成（相似但有自然差异）", prompt)
+            self.assertIn("图1 是模特原图", prompt)
+            self.assertIn("浅色墙面和木地板", prompt)
+
+    def test_background_prompt_is_inserted_once_and_replaces_old_rule(self):
+        prompt = (
+            "旧提示词\n\n# 背景复刻（1:1）\n- 旧规则\n\n"
+            "# 要求\n1. 保持姿势"
+        )
+        filled = ensure_background_generation_prompt(
+            prompt, model_index=2, description="米色墙面、木地板、左侧窗光",
+        )
+        self.assertIn("# 背景生成（相似但有自然差异）", filled)
+        self.assertIn("米色墙面、木地板、左侧窗光", filled)
+        self.assertIn("图2 是模特原图", filled)
+        self.assertNotIn("# 背景复刻（1:1）", filled)
+        self.assertNotIn("旧规则", filled)
+        self.assertLess(
+            filled.index("# 背景生成（相似但有自然差异）"), filled.index("# 要求")
+        )
+        self.assertEqual(
+            ensure_background_generation_prompt(
+                filled, model_index=2, description="米色墙面、木地板、左侧窗光",
+            ),
+            filled,
+        )
+        self.assertEqual(
+            background_generation_block(1).count("# 背景生成"), 1
+        )
 
     def test_set_details_include_both_parts(self):
         with tempfile.TemporaryDirectory() as td:

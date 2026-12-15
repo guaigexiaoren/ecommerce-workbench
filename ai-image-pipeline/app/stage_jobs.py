@@ -15,8 +15,8 @@ from . import db
 from .config import PROJECT_ROOT, Config
 from .util import now_iso
 
-STAGES = ("ratios", "detail", "slice")
-TIMEOUTS = {"ratios": 1800, "detail": 3600, "slice": 600}
+STAGES = ("ratios", "detail", "slice", "finish")
+TIMEOUTS = {"ratios": 1800, "detail": 3600, "slice": 600, "finish": 6300}
 RUNNING = "RUNNING"
 SUCCEEDED = "SUCCEEDED"
 FAILED = "FAILED"

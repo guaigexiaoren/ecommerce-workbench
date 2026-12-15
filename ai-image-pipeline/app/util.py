@@ -71,13 +71,16 @@ def natural_key(text: str):
 
 
 def list_images(directory: str | Path) -> list[Path]:
-    p = Path(directory)
-    if not p.is_dir():
+    try:
+        with os.scandir(directory) as entries:
+            items = [
+                Path(e.path) for e in entries
+                if not is_ignored(e.name)
+                and os.path.splitext(e.name)[1].lower() in IMAGE_EXTS
+                and e.is_file()
+            ]
+    except OSError:
         return []
-    items = [
-        x for x in p.iterdir()
-        if x.is_file() and is_image(x.name) and not is_ignored(x.name)
-    ]
     items.sort(key=lambda x: natural_key(x.name))
     return items
 
@@ -202,10 +205,14 @@ try {
 def prepare_image(src: str | Path, cache_dir: str | Path, max_edge: int = 2048) -> tuple[bytes, str]:
     """把参考图缩到 max_edge 并转 jpeg，控制请求体；失败则原样返回。"""
     src = Path(src)
-    original = src.read_bytes()
+    try:
+        src_stat = src.stat()
+    except OSError:
+        return src.read_bytes(), mime_for_path(src)
     cache_dir = Path(cache_dir)
     cache_dir.mkdir(parents=True, exist_ok=True)
-    digest = hashlib.sha256(original).hexdigest()[:16]
+    key = f"{os.path.abspath(str(src))}\0{src_stat.st_mtime_ns}\0{src_stat.st_size}\0{max_edge}"
+    digest = hashlib.sha256(key.encode("utf-8")).hexdigest()[:16]
     target = cache_dir / f"{digest}.jpg"
     if target.exists() and target.stat().st_size > 0:
         return target.read_bytes(), "image/jpeg"
@@ -230,7 +237,7 @@ def prepare_image(src: str | Path, cache_dir: str | Path, max_edge: int = 2048) 
                 tmp.unlink()
     except Exception:
         pass
-    return original, mime_for_path(src)
+    return src.read_bytes(), mime_for_path(src)
 
 
 def atomic_write(path: str | Path, data: bytes) -> None:

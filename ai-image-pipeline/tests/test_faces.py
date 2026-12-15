@@ -43,11 +43,16 @@ class FaceSelectTest(unittest.TestCase):
             text = json.dumps({
                 "face_visible": True, "model_face_view": "左侧",
                 "best_face_index": 5, "confidence": "high", "reason": "侧脸",
+                "background_description": "浅米色墙面，木地板，左上方柔光。",
             }, ensure_ascii=False)
             result, faces = self._run(td, text)
             self.assertTrue(result["visible"])
             self.assertEqual(result["path"], faces[3])
             self.assertEqual(result["view"], "左侧")
+            self.assertEqual(
+                result["background_description"],
+                "浅米色墙面，木地板，左上方柔光。",
+            )
 
     def test_face_not_visible(self):
         with tempfile.TemporaryDirectory() as td:
@@ -135,6 +140,7 @@ class FaceSelectTest(unittest.TestCase):
             self.assertTrue(result["visible"])
             self.assertEqual(result["path"], faces[0])
             self.assertTrue(result["warning"])
+            self.assertEqual(result["background_description"], "")
 
     def test_template_mode_skips_api(self):
         with tempfile.TemporaryDirectory() as td:

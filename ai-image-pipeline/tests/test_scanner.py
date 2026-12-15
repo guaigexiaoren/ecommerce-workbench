@@ -20,6 +20,21 @@ class ScannerTest(unittest.TestCase):
         conn = db.connect(cfg)
         return cfg, conn, root
 
+    def test_scan_legacy_targets_match_empty_date(self):
+        with tempfile.TemporaryDirectory() as td:
+            cfg, conn, root = self._setup(td)
+            try:
+                summary = scan_once(
+                    cfg, conn, targets={("项目A", "", "货号1")},
+                )
+                self.assertEqual(summary["created"], 2)
+                other = scan_once(
+                    cfg, conn, targets={("项目A", "12.8", "货号1")},
+                )
+                self.assertEqual(other["created"], 0)
+            finally:
+                conn.close()
+
     def test_scan_creates_tasks_and_dedupes(self):
         with tempfile.TemporaryDirectory() as td:
             cfg, conn, root = self._setup(td)

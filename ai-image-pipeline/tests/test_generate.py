@@ -72,6 +72,45 @@ class GenerateTest(unittest.TestCase):
             finally:
                 conn.close()
 
+    def test_generate_adds_background_block_to_legacy_prompt(self):
+        with tempfile.TemporaryDirectory() as td:
+            cfg, conn, task, payload = self._setup(td)
+            old_payload = dict(payload)
+            old_payload["one_shot_prompt"] = (
+                "旧提示词\n\n# 背景复刻（1:1）\n- 旧背景要求\n\n"
+                "# 要求\n1. 保持姿势"
+            )
+            old_payload["background_description"] = "米色墙面、木地板、左侧窗光"
+            conn.execute(
+                "UPDATE tasks SET prompt_json=? WHERE id=?",
+                (json.dumps(old_payload, ensure_ascii=False), task["id"]),
+            )
+            conn.commit()
+            task = conn.execute(
+                "SELECT * FROM tasks WHERE id=?", (task["id"],),
+            ).fetchone()
+            captured = {}
+
+            def fake(conn, cfg, **kwargs):
+                captured.update(kwargs)
+                return api88.ApiResult(
+                    state="succeeded", image=make_solid_png(64, 64), ext="png"
+                )
+
+            try:
+                with patch("app.generate.api88.paid_chat", side_effect=fake):
+                    ok, result, path = run_generate(conn, cfg, task)
+                self.assertTrue(ok, result.error)
+                text = captured["body"]["messages"][0]["content"][0]["text"]
+                self.assertIn("# 背景生成（相似但有自然差异）", text)
+                self.assertNotIn("# 背景复刻（1:1）", text)
+                self.assertNotIn("旧背景要求", text)
+                self.assertEqual(text.count("# 背景生成（相似但有自然差异）"), 1)
+                self.assertIn("图1 是模特原图", text)
+                self.assertIn("米色墙面、木地板、左侧窗光", text)
+            finally:
+                conn.close()
+
 
 if __name__ == "__main__":
     unittest.main()

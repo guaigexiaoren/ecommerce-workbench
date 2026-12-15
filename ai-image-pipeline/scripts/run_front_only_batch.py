@@ -25,12 +25,19 @@ from app.face_gen import (
     qc_swapped_base, qc_synthetic_face, run_pilot_qc, run_variant_generate,
     synth_face_ok,
 )
-from app.oneshot import build_face_first_prompt, build_one_shot_prompt, front_face, task_faces
+from app.oneshot import (
+    build_face_first_prompt, build_one_shot_prompt,
+    ensure_background_generation_prompt, ensure_background_preserve_prompt,
+    front_face, task_faces,
+)
 from app.prompts import build_chat_body, read_prompt_file
 from app.qc import run_qc
 from app.util import atomic_write, best_aspect_ratio, now_iso
 
-SHORT_SWAP = "【请务必生成一张符合以下描述的图像】，将【图1】中人物改为【图2】的人物。"
+SHORT_SWAP = (
+    "【请务必生成一张符合以下描述的图像】，将【图1】中人物改为【图2】的人物。"
+    "保持图1原有背景不变（本步只换脸，不重绘背景）。"
+)
 STRONG_SWAP = (
     "【请务必生成一张符合以下描述的图像】，将【图1】中人物改为【图2】的人物。"
     "必须把图1的脸替换成图2的人脸，不能保留原模特的五官、脸型、肤色。"
@@ -90,6 +97,9 @@ def _swap(
     stage: str, face_first: bool = False,
 ) -> tuple[Path | None, api88.ApiResult]:
     images = [str(synth), base] if face_first else [base, str(synth)]
+    prompt = ensure_background_preserve_prompt(
+        prompt, model_index=2 if face_first else 1
+    )
     body = build_chat_body(
         cfg, cfg.image_model, prompt, images,
         image_resolution=cfg.image_resolution,
@@ -143,6 +153,7 @@ def _process_skip_face(
         plan = prompts.get("reference_plan") or []
         out, call = run_variant_generate(
             conn, cfg, task, prompt, plan, out, stage="batch_a_skipface",
+            background_description=prompts.get("background_description", ""),
         )
         if not out:
             result.update(status="skipface_failed", error=f"{call.state} {call.error}")
@@ -182,6 +193,7 @@ def process(
             return result
         prompts = json.loads(task["prompt_json"] or "{}")
         plan = prompts.get("reference_plan") or []
+        background_description = str(prompts.get("background_description") or "")
         faces = json.loads(task["face_paths"] or "[]")
         if not allow_unknown:
             prior = []
@@ -409,11 +421,13 @@ def process(
         if face_first:
             a_prompt = build_face_first_prompt(
                 pcfg, task, a_plan, analysis, face_view=prompt_view,
+                background_description=background_description,
             ) or prompts.get("one_shot_prompt", "")
         else:
             a_prompt = build_one_shot_prompt(
                 task, a_plan, analysis, face_view=prompt_view,
                 glasses=str(prompts.get("glasses") or ""),
+                background_description=background_description,
             ) or prompts.get("one_shot_prompt", "")
         a_out = task_dir / "variantA.png"
         a_path = a_out
@@ -427,6 +441,7 @@ def process(
             a_path, call = run_variant_generate(
                 conn, pcfg, task, a_prompt, a_plan, a_out, stage="batch_a",
                 aspect_path=task["model_path"] if face_first else None,
+                background_description=background_description,
             )
             if not a_path:
                 result["A"] = {"face_pass": False, "clean": False, "error": f"{call.state} {call.error}"}
@@ -513,7 +528,7 @@ def process(
             b_plan = build_variant_plan(
                 plan, str(synth), plan_view, base_path=b_base,
                 synthetic=(face_mode == "synthetic"), face_first=face_first,
-                base_label=("底图（面部已模糊；用图1 重建）" if masked_model else ""),
+                base_label=("底图 + 背景风格参考（面部已模糊；用图1 重建；背景文字描述参考）" if masked_model else ""),
             )
             if face_first:
                 # 实测：脸+换脸底图+14/9 张服装参考会触发上游 500，6 张稳定
@@ -521,6 +536,7 @@ def process(
         if face_first:
             b_prompt = build_face_first_prompt(
                 pcfg, task, b_plan, analysis, face_view=prompt_view,
+                background_description=background_description,
             ) or prompts.get("one_shot_prompt", "")
             if masked_model and not defer and b_prompt:
                 b_prompt += (
@@ -531,6 +547,7 @@ def process(
             b_prompt = build_one_shot_prompt(
                 task, b_plan, analysis, face_view=prompt_view,
                 glasses=str(prompts.get("glasses") or ""),
+                background_description=background_description,
             ) or prompts.get("one_shot_prompt", "")
         b_out = task_dir / "variantB.png"
         b_path = b_out
@@ -541,6 +558,7 @@ def process(
             conn, pcfg, task, b_prompt, b_plan, b_out,
             stage="batch_b", preserve_face=(not masked_model and not defer),
             aspect_path=b_base if face_first else None,
+            background_description=background_description,
         )
         if not b_path:
             result.update(status="B_failed", error=f"{call.state} {call.error}")

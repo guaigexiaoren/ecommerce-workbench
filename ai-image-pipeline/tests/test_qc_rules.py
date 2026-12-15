@@ -5,7 +5,8 @@ from pathlib import Path
 
 from helpers import PROJECT_ROOT, make_cfg, write_png  # noqa: F401
 from app.qc import (
-    QC_ITEMS, _qc_reference_items, aggregate, apply_hard_checks, parse_qc_json,
+    QC_ITEMS, _qc_reference_items, aggregate, apply_hard_checks, build_qc_text,
+    parse_qc_json,
 )
 
 
@@ -62,6 +63,24 @@ class QcRulesTest(unittest.TestCase):
         checked = apply_hard_checks(qc, None, None)
         self.assertEqual(checked["items"]["garment_details"]["verdict"], "fail")
         self.assertEqual(aggregate(checked), "fail")
+
+    def test_qc_prompt_requires_background_replica(self):
+        with tempfile.TemporaryDirectory() as td:
+            cfg = make_cfg(Path(td))
+            task = {
+                "model_path": "/tmp/model.png",
+                "final_path": "/tmp/final.png",
+                "face_path": "/tmp/face.png",
+                "face_paths": json.dumps(["/tmp/face.png"]),
+                "clothing_roles": json.dumps([]),
+                "task_type": "上装",
+                "prompt_json": json.dumps({"skip_face": False}),
+            }
+            text, _ = build_qc_text(cfg, task)
+            self.assertIn("背景风格参考", text)
+            self.assertIn("背景参考模特原图背景的描述重新生成", text)
+            self.assertIn("允许小道具、陈设位置", text)
+            self.assertNotIn("背景必须与模特原图视觉 1:1 复刻", text)
 
     def test_qc_references_stay_within_budget(self):
         with tempfile.TemporaryDirectory() as td:

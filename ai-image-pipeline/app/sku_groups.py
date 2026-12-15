@@ -7,19 +7,18 @@ import re
 from collections import Counter
 from pathlib import Path
 
-from . import deliver
-from .confirm_publish import resolve_task_final
+from . import deliver, psd_slices
 from .config import Config
-from .util import is_image, list_images, natural_key
+from .confirm_order import order_mtime, ordered_confirmed_images
+from .models import manual_redo_state
+from .util import list_images, natural_key
 
 RUNNING = {"PROMPT_RUNNING", "GENERATE_RUNNING", "QC_RUNNING"}
 RATIOS = ("1比1", "3比4", "9比16")
-SLICE_COUNT = 15
 STAGE_LABELS = {
     "running": "生成中",
     "blocked": "计费不明",
     "review": "待人工",
-    "second": "待二次处理",
     "pending": "待开始",
     "redo": "重做排队",
     "approved": "已通过·待后段",
@@ -73,33 +72,27 @@ def _read_json(value, default):
 
 
 def _confirmed(sku_dir: Path) -> list[Path]:
-    try:
-        from scripts.confirm_workflow import confirmed_images
-        return list(confirmed_images(sku_dir))
-    except Exception:  # noqa: BLE001 - 审核台不能因脚本导入失败而打不开
-        root = sku_dir / "AI成品" / "确认图"
-        if not root.is_dir():
-            return []
-        chosen = {}
-        for path in root.iterdir():
-            if not path.is_file() or path.suffix.lower() not in (".jpg", ".jpeg", ".png"):
-                continue
-            stem = path.name.split("_AI", 1)[0]
-            score = 1 if "_已处理" in path.name else 0
-            candidate = (score, path.stat().st_mtime, path)
-            if stem not in chosen or candidate[:2] > chosen[stem][:2]:
-                chosen[stem] = candidate
-        return [p for *_, p in sorted(chosen.values(), key=lambda x: natural_key(x[2].name))]
+    return ordered_confirmed_images(sku_dir)
 
 
 def _images(directory: Path) -> list[Path]:
-    return list_images(directory) if directory.is_dir() else []
+    return list_images(directory)
 
 
 def scan_artifacts(sku_dir: Path) -> dict:
     ai = sku_dir / "AI成品"
     confirm_dir = ai / "确认图"
     detail_dir = confirm_dir / "详情页"
+    stat_cache: dict[Path, object] = {}
+
+    def stat_of(path: Path):
+        if path not in stat_cache:
+            try:
+                stat_cache[path] = path.stat()
+            except OSError:
+                stat_cache[path] = None
+        return stat_cache[path]
+
     confirmed = _confirmed(sku_dir)
     success = [
         p for p in _images(ai / "成功对比图")
@@ -109,65 +102,108 @@ def scan_artifacts(sku_dir: Path) -> dict:
         p for p in _images(ai / "人工审核")
         if "_对比" not in p.name
     ]
-    second = [
-        p for p in _images(ai / "需二次调整")
-        if "AI处理不了" not in p.name
-    ]
     detail_jpg = detail_dir / f"{sku_dir.name}_详情页.jpg"
     detail_psd = detail_dir / f"{sku_dir.name}_详情页.psd"
     detail_psb = detail_dir / f"{sku_dir.name}_详情页.psb"
-    slices = [detail_dir / "切片" / f"{i}.jpg" for i in range(1, SLICE_COUNT + 1)]
+    slice_expected = (
+        psd_slices.expected_slice_count(detail_jpg)
+        if detail_jpg.is_file() else psd_slices.LEGACY_SLICE_COUNT
+    )
+    slices = [detail_dir / "切片" / f"{i}.jpg" for i in range(1, slice_expected + 1)]
     ratios = {
         ratio: _images(confirm_dir / ratio)
         for ratio in RATIOS
     }
     confirm_stems = {p.name.split("_AI", 1)[0] for p in confirmed}
-    ratio_done = {
-        ratio: sum(
-            1 for src in confirmed
-            if (confirm_dir / ratio / f"{src.stem}.jpg").is_file()
-        )
-        for ratio in RATIOS
-    }
-    ratio_old = {
-        ratio: any(
-            (confirm_dir / ratio / f"{src.stem}.jpg").is_file()
-            and (confirm_dir / ratio / f"{src.stem}.jpg").stat().st_mtime < src.stat().st_mtime
-            for src in confirmed
-        )
-        for ratio in RATIOS
-    }
-    detail_done = detail_jpg.is_file() and (detail_psd.is_file() or detail_psb.is_file())
+    confirm_mtimes = {}
+    for src in confirmed:
+        src_st = stat_of(src)
+        if src_st is not None:
+            confirm_mtimes[src] = src_st.st_mtime
+    ratio_done = {}
+    ratio_old = {}
+    for ratio in RATIOS:
+        out_by_name = {p.name: p for p in ratios[ratio]}
+        done = 0
+        old = False
+        for src in confirmed:
+            out = out_by_name.get(f"{src.stem}.jpg")
+            if out is None:
+                continue
+            done += 1
+            out_st = stat_of(out)
+            src_mtime = confirm_mtimes.get(src)
+            if out_st is not None and src_mtime is not None and out_st.st_mtime < src_mtime:
+                old = True
+        ratio_done[ratio] = done
+        ratio_old[ratio] = old
+    detail_jpg_st = stat_of(detail_jpg)
+    detail_psd_st = stat_of(detail_psd)
+    detail_psb_st = stat_of(detail_psb)
+    detail_done = bool(detail_jpg_st and (detail_psd_st or detail_psb_st))
+    source_mtimes = list(confirm_mtimes.values())
+    saved_order_mtime = order_mtime(sku_dir)
+    if saved_order_mtime:
+        source_mtimes.append(saved_order_mtime)
     detail_old = bool(
-        confirmed and detail_jpg.is_file()
-        and detail_jpg.stat().st_mtime < max(p.stat().st_mtime for p in confirmed)
+        source_mtimes and detail_jpg_st
+        and detail_jpg_st.st_mtime < max(source_mtimes)
     )
-    slice_done = sum(1 for p in slices if p.is_file())
+    slice_stats = [(p, stat_of(p)) for p in slices]
+    slice_done = sum(1 for _, st in slice_stats if st is not None)
     slice_old = bool(
-        detail_jpg.is_file()
-        and any(p.is_file() and p.stat().st_mtime < detail_jpg.stat().st_mtime for p in slices)
+        detail_jpg_st
+        and any(st is not None and st.st_mtime < detail_jpg_st.st_mtime
+                for _, st in slice_stats)
     )
     return {
         "sku_dir": str(sku_dir),
         "success": success,
         "review": review,
-        "second": second,
         "confirmed": confirmed,
         "confirm_stems": confirm_stems,
         "ratios": ratios,
         "ratio_done": ratio_done,
         "ratio_old": ratio_old,
-        "detail_jpg": detail_jpg if detail_jpg.is_file() else None,
-        "detail_psd": detail_psd if detail_psd.is_file() else (
-            detail_psb if detail_psb.is_file() else None
+        "detail_jpg": detail_jpg if detail_jpg_st else None,
+        "detail_psd": detail_psd if detail_psd_st else (
+            detail_psb if detail_psb_st else None
         ),
         "detail_done": detail_done,
         "detail_old": detail_old,
         "slices": slices,
+        "slice_expected": slice_expected,
         "slice_done": slice_done,
         "slice_old": slice_old,
         "confirmed_stems": confirm_stems,
     }
+
+
+def _finals_from_artifacts(tasks: list, arts: dict) -> dict:
+    chosen = {}
+    for priority, files in (
+        (2, arts["confirmed"]),
+        (1, arts["success"]),
+        (1, arts["review"]),
+    ):
+        for path in files:
+            name = path.name
+            if "_AI" not in name or "_对比" in name:
+                continue
+            stem = name.split("_AI", 1)[0]
+            try:
+                mtime = path.stat().st_mtime_ns
+            except OSError:
+                continue
+            candidate = (priority, mtime, path)
+            prev = chosen.get(stem)
+            if prev is None or candidate[:2] > prev[:2]:
+                chosen[stem] = candidate
+    finals = {}
+    for task in tasks:
+        match = chosen.get(deliver.stem(task))
+        finals[task["id"]] = match[2] if match else None
+    return finals
 
 
 def _task_stage(task, final: Path | None, confirm_stems: set[str]) -> str:
@@ -212,8 +248,8 @@ def _post_summary(arts: dict) -> dict:
         },
         "slices": {
             "done": arts["slice_done"],
-            "expected": SLICE_COUNT,
-            "complete": arts["slice_done"] >= SLICE_COUNT,
+            "expected": arts["slice_expected"],
+            "complete": arts["slice_done"] >= arts["slice_expected"],
             "stale": arts["slice_old"],
         },
     }
@@ -236,11 +272,13 @@ def _complete(tasks: list, arts: dict, post: dict) -> bool:
     return bool(
         settled
         and not done_missing
-        and not arts["second"]
         and arts["confirmed"]
         and post["ratios"]["complete"]
+        and not post["ratios"]["stale"]
         and post["detail"]["done"]
+        and not post["detail"]["stale"]
         and post["slices"]["complete"]
+        and not post["slices"]["stale"]
     )
 
 
@@ -249,7 +287,7 @@ def summarize_group(cfg: Config, tasks: list) -> dict:
     project, date, sku = group_identity(cfg, first)
     sku_dir = deliver.sku_dir(first)
     arts = scan_artifacts(sku_dir)
-    finals = {t["id"]: resolve_task_final(cfg, t) for t in tasks}
+    finals = _finals_from_artifacts(tasks, arts)
     stages = [_task_stage(t, finals[t["id"]], arts["confirm_stems"]) for t in tasks]
     counts = Counter(stages)
     post = _post_summary(arts)
@@ -267,8 +305,6 @@ def summarize_group(cfg: Config, tasks: list) -> dict:
         stage = "blocked"
     elif counts["review"] or counts["no_final"]:
         stage = "review"
-    elif arts["second"]:
-        stage = "second"
     elif counts["redo"]:
         stage = "redo"
     elif counts["pending"]:
@@ -291,7 +327,11 @@ def summarize_group(cfg: Config, tasks: list) -> dict:
             kind = "success" if p in arts["success"] else "review"
             thumbs.append({"kind": kind, "name": p.name})
     if not thumbs:
-        thumbs.append({"kind": "model", "task_id": first["id"]})
+        try:
+            model_version = str(Path(str(first["model_path"])).stat().st_mtime_ns)
+        except OSError:
+            model_version = "0"
+        thumbs.append({"kind": "model", "task_id": first["id"], "v": model_version})
     updated = max((str(t["updated_at"] or "") for t in tasks), default="")
     return {
         "group_id": encode_group_id(project, date, sku),
@@ -312,7 +352,6 @@ def summarize_group(cfg: Config, tasks: list) -> dict:
             "pending": counts["pending"],
             "redo": counts["redo"],
             "no_final": counts["no_final"],
-            "second_pending": len(arts["second"]),
         },
         "usable": {
             "confirm_images": len(arts["confirmed"]),
@@ -333,13 +372,21 @@ def summarize_group(cfg: Config, tasks: list) -> dict:
 
 
 def aggregate_groups(cfg: Config, conn, *, status: str = "all",
-                     project: str = "", date: str = "", q: str = "",
+                     project: str = "", projects: list[str] | None = None,
+                     date: str = "", q: str = "",
                      date_from: str = "", date_to: str = "",
                      limit: int = 50, offset: int = 0) -> dict:
     where, params = [], []
     if project:
         where.append("project=?")
         params.append(project)
+    if projects is not None:
+        if not projects:
+            where.append("0")
+        else:
+            marks = ",".join("?" for _ in projects)
+            where.append(f"project IN ({marks})")
+            params.extend(str(p) for p in projects)
     sql = "SELECT * FROM tasks"
     if where:
         sql += " WHERE " + " AND ".join(where)
@@ -349,6 +396,10 @@ def aggregate_groups(cfg: Config, conn, *, status: str = "all",
     for row in rows:
         grouped.setdefault(group_identity(cfg, row), []).append(row)
     groups = [summarize_group(cfg, tasks) for tasks in grouped.values()]
+    dates = sorted(
+        {g["date"] for g in groups if g["date"]},
+        key=natural_key, reverse=True,
+    )
     summary = {
         "total": len(groups),
         "review": sum(1 for g in groups if g["stage"] == "review"),
@@ -378,7 +429,7 @@ def aggregate_groups(cfg: Config, conn, *, status: str = "all",
         g.pop("_tasks", None)
         g.pop("_arts", None)
         g.pop("_finals", None)
-    return {"groups": page, "summary": summary, "limit": limit, "offset": offset}
+    return {"groups": page, "summary": summary, "dates": dates, "limit": limit, "offset": offset}
 
 
 def build_group_detail(cfg: Config, conn, group_id: str) -> dict | None:
@@ -411,6 +462,8 @@ def build_group_detail(cfg: Config, conn, group_id: str) -> dict | None:
         final = finals[task["id"]]
         qc = _read_json(task["qc_json"], {})
         prompt = _read_json(task["prompt_json"], {})
+        task_decisions = decisions.get(task["id"], [])
+        stage = _task_stage(task, final, arts["confirm_stems"])
         task_rows.append({
             "id": task["id"],
             "model_name": Path(task["model_path"]).name,
@@ -422,8 +475,10 @@ def build_group_detail(cfg: Config, conn, group_id: str) -> dict | None:
             "sunglasses_manual": bool(qc.get("sunglasses_manual")),
             "last_error": task["last_error"],
             "final": str(final) if final else None,
-            "stage": _task_stage(task, final, arts["confirm_stems"]),
-            "decisions": decisions.get(task["id"], []),
+            "stage": stage,
+            "confirmed_locked": stage == "confirmed_historical",
+            "decisions": task_decisions,
+            "redo_limits": manual_redo_state(task_decisions),
             "qc": qc,
             "prompt": prompt,
         })
@@ -447,7 +502,6 @@ def build_group_detail(cfg: Config, conn, group_id: str) -> dict | None:
         "artifacts": {
             "success": [p.name for p in arts["success"]],
             "review": [p.name for p in arts["review"]],
-            "second": [p.name for p in arts["second"]],
             "confirm": [p.name for p in arts["confirmed"]],
             "ratios": {r: [p.name for p in arts["ratios"][r]] for r in RATIOS},
             "detail": {

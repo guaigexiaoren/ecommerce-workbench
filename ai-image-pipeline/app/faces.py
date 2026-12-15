@@ -27,6 +27,7 @@ def _fallback(faces: list[str], reason: str, result: api88.ApiResult | None = No
         "reason": reason,
         "result": result,
         "warning": reason,
+        "background_description": "",
     }
 
 
@@ -64,7 +65,7 @@ def select_generation_face(conn, cfg: Config, task) -> dict:
             "visible": False, "swappable": False, "glasses": "unknown",
             "eyes_visible": False, "path": "", "view": "",
             "confidence": "low", "reason": "模特图或人脸图不存在",
-            "result": None, "warning": "",
+            "result": None, "warning": "", "background_description": "",
         }
     if cfg.prompt_mode != "ai" or not cfg.api_key:
         return _fallback(faces, "未启用视觉选脸，使用第一张正面人脸")
@@ -87,6 +88,7 @@ def select_generation_face(conn, cfg: Config, task) -> dict:
     view = str(obj.get("model_face_view") or "正面")
     confidence = str(obj.get("confidence") or "low")
     reason = str(obj.get("reason") or "")
+    background_description = str(obj.get("background_description") or "").strip()
     glasses = str(obj.get("glasses") or "unknown").strip().lower()
     if glasses not in ("none", "sunglasses", "eyeglasses", "unknown"):
         glasses = "unknown"
@@ -101,6 +103,7 @@ def select_generation_face(conn, cfg: Config, task) -> dict:
             "eyes_visible": eyes_visible, "path": front_face(faces), "view": view,
             "confidence": confidence, "reason": reason or "模特图人脸不可见",
             "result": result, "warning": "",
+            "background_description": background_description,
         }
 
     swappable = obj.get("face_swappable", True)
@@ -116,7 +119,9 @@ def select_generation_face(conn, cfg: Config, task) -> dict:
         idx = 1
     # 图1 是模特图，人脸从图2 开始
     if idx < 2 or idx > len(faces) + 1:
-        return _fallback(faces, "选脸结果索引无效，使用正面人脸兜底", result)
+        res = _fallback(faces, "选脸结果索引无效，使用正面人脸兜底", result)
+        res["background_description"] = background_description
+        return res
     return {
         "visible": True,
         "swappable": swappable,
@@ -128,4 +133,5 @@ def select_generation_face(conn, cfg: Config, task) -> dict:
         "reason": reason,
         "result": result,
         "warning": "",
+        "background_description": background_description,
     }

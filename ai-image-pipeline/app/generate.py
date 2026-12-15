@@ -7,7 +7,7 @@ from pathlib import Path
 
 from . import api88
 from .config import Config
-from .oneshot import task_faces
+from .oneshot import ensure_background_generation_prompt, task_faces
 from .prompts import build_chat_body
 from .util import atomic_write, best_aspect_ratio
 
@@ -54,6 +54,9 @@ def run_generate(conn, cfg: Config, task) -> tuple[bool, api88.ApiResult, Path |
     missing = [p for p in paths if not Path(p).exists()]
     if missing:
         return _fail(f"参考图不存在: {missing[0]}")
+    prompt = ensure_background_generation_prompt(
+        prompt, plan, description=prompts.get("background_description", "")
+    )
 
     body = build_chat_body(
         cfg, cfg.image_model, prompt, paths,

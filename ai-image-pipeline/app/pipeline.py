@@ -19,6 +19,7 @@ from .models import (
 )
 from .prompts import append_feedback, generate_prompts
 from .qc import run_qc
+from .second_edit import run_second_edit
 from .scanner import scan_once
 from .util import atomic_write, now_iso
 
@@ -221,7 +222,10 @@ class Pipeline:
 
         if status == REDO_QUEUED:
             resume = task["resume_stage"] or "generate"
-            to = PROMPT_RUNNING if (resume == "prompt" or not task["prompt_json"]) else GENERATE_RUNNING
+            if resume == "second":
+                to = GENERATE_RUNNING
+            else:
+                to = PROMPT_RUNNING if (resume == "prompt" or not task["prompt_json"]) else GENERATE_RUNNING
             if not self._trans(conn, task, to):
                 return
             task = self._reload(conn, task["id"])
@@ -247,6 +251,7 @@ class Pipeline:
                 face_view=None if skip_face else face.get("view"),
                 skip_face=skip_face,
                 glasses=face.get("glasses", ""),
+                background_description=face.get("background_description", ""),
             )
             if analysis is not None and analysis.state == "unknown":
                 self._api_failure(conn, task, analysis, PROMPT_RUNNING)
@@ -261,6 +266,7 @@ class Pipeline:
                 "face_select_reason": face.get("reason", ""),
                 "face_select_confidence": face.get("confidence", ""),
                 "face_select_warning": face.get("warning", ""),
+                "background_description": face.get("background_description", ""),
             })
             if task["review_note"]:
                 prompts = append_feedback(prompts, None, note=task["review_note"], stage="one_shot")
@@ -277,13 +283,17 @@ class Pipeline:
             status = task["status"]
 
         if status == GENERATE_RUNNING:
-            ok, result, path = run_generate(conn, self.cfg, task)
+            if task["resume_stage"] == "second":
+                ok, result, path = run_second_edit(conn, self.cfg, task)
+            else:
+                ok, result, path = run_generate(conn, self.cfg, task)
             if not ok:
                 self._api_failure(conn, task, result, GENERATE_RUNNING)
                 return
             self._save_generated(conn, task, path)
             if not self._trans(
-                conn, task, QC_RUNNING, final_path=str(path), next_run_at=self._lease_until()
+                conn, task, QC_RUNNING, final_path=str(path),
+                review_note=None, next_run_at=self._lease_until(),
             ):
                 return
             task = self._reload(conn, task["id"])
@@ -296,6 +306,7 @@ class Pipeline:
                 return
             overall = qc.get("overall", "uncertain")
             qc_json = json.dumps(qc, ensure_ascii=False)
+            is_second = task["resume_stage"] == "second"
 
             if overall == "pass":
                 if self.cfg.auto_publish:
@@ -305,23 +316,26 @@ class Pipeline:
                             conn, task, DONE,
                             qc_json=qc_json, qc_overall="pass",
                             published_path=str(published), next_run_at=None, last_error=None,
+                            resume_stage="generate",
                         )
                     else:
                         self._trans(
                             conn, task, NEEDS_REVIEW,
                             qc_json=qc_json, qc_overall="pass",
                             last_error="发布失败：成品文件不存在", next_run_at=None,
+                            resume_stage="generate",
                         )
                 else:
                     self._trans(
                         conn, task, NEEDS_REVIEW,
                         qc_json=qc_json, qc_overall="pass",
-                        last_error=None, next_run_at=None,
+                        last_error=None, next_run_at=None, resume_stage="generate",
                     )
                 self._deliver(conn, self._reload(conn, task["id"]))
                 return
 
-            if overall == "fail" and task["attempt"] + 1 < self.cfg.max_rounds:
+            if (overall == "fail" and not is_second
+                    and task["attempt"] + 1 < self.cfg.max_rounds):
                 prompts = json.loads(task["prompt_json"])
                 updated = append_feedback(prompts, qc, note=task["review_note"], stage="one_shot")
                 self._trans(
@@ -336,6 +350,7 @@ class Pipeline:
             self._trans(
                 conn, task, NEEDS_REVIEW,
                 qc_json=qc_json, qc_overall=overall, next_run_at=None,
+                resume_stage="generate",
             )
             self._deliver(conn, self._reload(conn, task["id"]))
 
@@ -443,3 +458,4 @@ def recover_inflight(conn, cfg: Config) -> None:
                 save_generated_image(cfg, conn, task, path)
             except Exception:  # noqa: BLE001
                 log.exception("恢复生成图落盘失败 task=%s", row["task_id"])
+    conn.commit()

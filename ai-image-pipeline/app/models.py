@@ -42,6 +42,34 @@ STAGE_TO_RUNNING = {
     "qc": QC_RUNNING,
 }
 
+MANUAL_REDO_LIMITS = {"redo": 1, "redo_with_note": 2}
+MANUAL_REDO_ACTORS = {"web", "cli"}
+
+
+def manual_redo_state(decisions) -> dict:
+    used = {action: 0 for action in MANUAL_REDO_LIMITS}
+    for item in decisions or []:
+        action = item["action"] if hasattr(item, "keys") and "action" in item.keys() else (
+            item.get("action") if isinstance(item, dict) else None
+        )
+        actor = item["actor"] if hasattr(item, "keys") and "actor" in item.keys() else (
+            item.get("actor") if isinstance(item, dict) else None
+        )
+        if action in used and actor in MANUAL_REDO_ACTORS:
+            used[action] += 1
+    return {
+        "plain": {
+            "used": used["redo"],
+            "max": MANUAL_REDO_LIMITS["redo"],
+            "remaining": max(0, MANUAL_REDO_LIMITS["redo"] - used["redo"]),
+        },
+        "note": {
+            "used": used["redo_with_note"],
+            "max": MANUAL_REDO_LIMITS["redo_with_note"],
+            "remaining": max(0, MANUAL_REDO_LIMITS["redo_with_note"] - used["redo_with_note"]),
+        },
+    }
+
 
 def can_transition(from_status: str, to_status: str) -> bool:
     return to_status in ALLOWED.get(from_status, set())

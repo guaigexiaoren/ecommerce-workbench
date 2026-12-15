@@ -117,6 +117,7 @@ def generate_prompts(
     face_view: str | None = None,
     skip_face: bool = False,
     glasses: str = "",
+    background_description: str = "",
 ) -> tuple[dict, api88.ApiResult | None]:
     """分析服装（版型/面料/长度/细节），拼一次生成提示词。"""
     analysis = template_analysis()
@@ -149,11 +150,14 @@ def generate_prompts(
             log.warning("服装分析模型调用失败(%s)，使用空模板", result.state)
 
     plan = build_reference_plan(cfg, task, generation_face, face_view, skip_face=skip_face)
+    background_description = str(background_description or "").strip()
     prompt = build_one_shot_prompt(
         task, plan, analysis, face_view, skip_face=skip_face, glasses=glasses,
+        background_description=background_description,
     ) if plan else ""
     payload = {
         "one_shot_prompt": prompt,
+        "background_description": background_description,
         "garment_keywords": analysis.get("garment_keywords", {}),
         "length_hint": analysis.get("length_hint", {}),
         "reference_plan": plan,
@@ -185,6 +189,13 @@ def _feedback_lines(qc_json: dict, note: str | None) -> list[str]:
             reason = info.get("reason", "")
             if reason:
                 lines.append(f"- {name}: {reason}")
+    background = items.get("background")
+    if isinstance(background, dict) and background.get("verdict") in ("fail", "uncertain"):
+        lines.append(
+            "- background: 背景请按背景描述重新生成同场景风格，保持场景类型、"
+            "整体色调、光线方向和氛围一致；允许小道具/陈设/构图自然变化，"
+            "不能换成不相关场景、照搬原人物或出现拼图感。"
+        )
     if note:
         lines.append(f"- 人工备注: {note}")
     return lines

@@ -9,7 +9,8 @@ from helpers import make_cfg, write_png
 from app import api88
 from app.face_gen import (
     build_defer_b_plan, build_variant_plan, clean_pass, describe_face,
-    face_passed, generate_synthetic_face, pick_face_inputs, synth_face_ok,
+    face_passed, generate_synthetic_face, pick_face_inputs, run_variant_generate,
+    synth_face_ok,
 )
 
 
@@ -103,7 +104,7 @@ class FaceGenTest(unittest.TestCase):
         self.assertEqual(out[1]["path"], "/x/model.png")
         self.assertEqual(out[1]["kind"], "model")
         self.assertEqual(out[1]["index"], 2)
-        self.assertEqual(out[1]["label"], "模特原图（姿势/衣服/背景基准）")
+        self.assertEqual(out[1]["label"], "模特原图（姿势/衣服/背景风格参考基准）")
         self.assertEqual(plan[1]["path"], "/x/face.png")  # 原 plan 不被修改
 
     def test_build_defer_b_plan_caps_refs_at_six(self):
@@ -133,6 +134,37 @@ class FaceGenTest(unittest.TestCase):
         self.assertEqual(out[1]["kind"], "face")
         self.assertEqual(len(out), 3)
 
+    def test_variant_generate_adds_background_block(self):
+        with tempfile.TemporaryDirectory() as td:
+            cfg = make_cfg(Path(td))
+            plan = [
+                {"index": 1, "path": "/x/f.png", "kind": "face", "label": "目标人脸"},
+                {"index": 2, "path": "/x/m.png", "kind": "model", "label": "底图"},
+                {"index": 3, "path": "/x/t.png", "kind": "overall", "label": "上装"},
+            ]
+            captured = {}
+
+            def fake_body(cfg, model, text, paths, **kwargs):
+                captured["text"] = text
+                return {"model": model, "messages": []}
+
+            result = api88.ApiResult(state="succeeded", image=b"img", ext="png")
+            with patch("app.face_gen.build_chat_body", side_effect=fake_body), \
+                 patch("app.face_gen.api88.paid_chat", return_value=result):
+                out, call = run_variant_generate(
+                    None, cfg, {"id": 1}, "旧提示词\n\n# 要求\n1. 保持姿势",
+                    plan, Path(td) / "out.png", "batch_test",
+                    background_description="木地板和白色墙面",
+                )
+            self.assertIsNotNone(out)
+            self.assertEqual(call.state, "succeeded")
+            self.assertIn("# 背景生成（相似但有自然差异）", captured["text"])
+            self.assertIn("图2 是模特原图", captured["text"])
+            self.assertIn("木地板和白色墙面", captured["text"])
+            self.assertEqual(
+                captured["text"].count("# 背景生成（相似但有自然差异）"), 1
+            )
+
     def test_build_face_first_prompt(self):
         from app.oneshot import build_face_first_prompt
 
@@ -151,6 +183,7 @@ class FaceGenTest(unittest.TestCase):
             text = build_face_first_prompt(
                 cfg, task, plan,
                 {"garment_keywords": {"top": {"category": "衬衫"}}, "length_hint": {}},
+                background_description="浅灰摄影棚背景和柔光",
             )
             self.assertIn("图1 是同一个人物的标准人脸参考", text)
             self.assertIn("图1 = 目标人脸", text)
@@ -158,6 +191,10 @@ class FaceGenTest(unittest.TestCase):
             self.assertIn("图3 = 上装", text)
             self.assertIn("替换图2 人物的上装和下装", text)
             self.assertIn("衬衫", text)
+            self.assertIn("# 背景生成（相似但有自然差异）", text)
+            self.assertIn("浅灰摄影棚背景和柔光", text)
+            self.assertIn("图2 是模特原图", text)
+            self.assertNotIn("图1 是模特原图", text)
 
     def test_describe_face_parses_json(self):
         with tempfile.TemporaryDirectory() as td:

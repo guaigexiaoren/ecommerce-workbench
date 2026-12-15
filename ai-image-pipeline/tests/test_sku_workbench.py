@@ -114,6 +114,34 @@ class SkuWorkbenchTest(unittest.TestCase):
         self.assertEqual(row["status"], "DONE")
         self.assertTrue(self.confirm.is_file())
 
+    def test_detail_final_url_changes_with_file_mtime(self):
+        self.conn.execute(
+            "UPDATE tasks SET status='NEEDS_REVIEW', final_path=? WHERE id=?",
+            (str(self.success), self.task["id"]),
+        )
+        self.conn.commit()
+        gid = sku_groups.encode_group_id("项目A", "12月14日", "货号1")
+        server = make_server(self.cfg)
+        port = server.server_address[1]
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            def detail():
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/skus/{gid}?refresh=1",
+                    headers={"X-Review-Token": self.cfg.review_token},
+                )
+                with urllib.request.urlopen(req) as resp:
+                    return json.load(resp)
+
+            first = detail()["tasks"][0]["images"]["final"]
+            self.assertIn("&v=", first)
+            self.success.touch()
+            second = detail()["tasks"][0]["images"]["final"]
+            self.assertNotEqual(first, second)
+        finally:
+            server.shutdown()
+            server.server_close()
+
     def test_stage_job_has_single_running_lock(self):
         job = stage_jobs.create_job(
             self.cfg, self.conn, group_key="g", project="项目A",
